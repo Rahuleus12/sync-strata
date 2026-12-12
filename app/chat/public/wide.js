@@ -19,19 +19,21 @@ function EmptyView(go) {
 function SidePanel(go, sessionId, parentId) {
   const strata = h("section", { class: "side-sec" });
   const ctx = h("section", { class: "side-sec" });
+  const usage = h("section", { class: "side-sec" });   // 0.2.0 ⑪: the token totals, always shown on the PC (every 5 s)
   const subs = h("section", { class: "side-sec" });
   const info = h("section", { class: "side-sec" });
   const el = h("aside", { class: "screen side" },
     h("header", { class: "topbar side-head" }, h("div", { class: "topbar-title" }, tr("Details"))),
-    h("div", { class: "side-body" }, strata, ctx, subs, info));
+    h("div", { class: "side-body" }, strata, ctx, usage, subs, info));
   const head = (text) => h("div", { class: "side-title" }, text);
 
   function renderStrata() {
     const st = Store.S.strata;
-    const pill = h("button", { class: "pill-slot", type: "button", "aria-label": tr("Strata status (opens the session it is writing for)"),
-      onclick: () => (strataBusy() ? jumpToWriting(go) : openStrataSheet()) }, strataPill());
+    // 0.2.0 ③: the same sheet as the list's pill (the running and waiting chats, then the Strata sheet's button)
+    const pill = h("button", { class: "pill-slot", type: "button", "aria-label": tr("Strata status (the running sessions)"),
+      onclick: () => openStatusSheet(go) }, strataPill());
     strata.replaceChildren(head("Strata"),
-      h("div", { class: "side-row" }, pill, st && st.online && st.model ? h("span", { class: "muted small" }, strataPresetName(st.model)) : null),
+      h("div", { class: "side-row" }, pill, st && st.online && st.model ? h("span", { class: "muted small" }, strataPresetName(st.model, st.model_row)) : null),   // 12/04 エンジン 3（Melc）: 行の名前
       h("button", { class: "btn ghost slim side-btn", type: "button", onclick: () => openStrataSheet() }, tr("Start / stop Strata")));
   }
 
@@ -78,12 +80,24 @@ function SidePanel(go, sessionId, parentId) {
     if (topic === "sessions" || topic === "status") renderSubs();
     if (topic === "workspaces") renderInfo();
   });
+  // 0.2.0 ⑪: the token totals (a main chat: the total, itself and its subagents; a subagent: its own).  Read every 5 s while the
+  // page is shown (the relay adds to them when a request ends)
+  let usageSeq = 0;
+  function renderUsage() {
+    usage.classList.toggle("hidden", !sessionId);
+    if (!sessionId) return;
+    const mine = ++usageSeq;
+    usageView(sessionId).then((els) => { if (mine === usageSeq) usage.replaceChildren(h("div", { class: "side-title" }, tr("Token totals")), h("div", { class: "usage" }, ...els)); });
+  }
+  const usageTimer = setInterval(() => { if (!document.hidden) renderUsage(); }, 5000);
+
   renderStrata();
   renderCtx();
+  renderUsage();
   renderSubs();
   renderInfo();
   document.addEventListener("sync-ctxnum", renderCtx);   // 11/16: dsh's real compaction numbers arrived (view-chat.js CtxNum)
-  return { el, destroy() { off(); document.removeEventListener("sync-ctxnum", renderCtx); } };
+  return { el, destroy() { off(); clearInterval(usageTimer); document.removeEventListener("sync-ctxnum", renderCtx); } };
 }
 
 // The page's settings: language (saved in this browser; the page is drawn again), the Enter key, the text size,
@@ -106,7 +120,11 @@ function openSettingsSheet() {
   function render() {
     body.replaceChildren(
       ...strataItem(),
-      choice(tr("Language"), langs, I18n.saved(), (v) => { if (v !== I18n.saved()) I18n.choose(v); }),
+      choice(tr("Language"), langs, I18n.saved(), (v) => {   // 11/20 0.1.3: 窓の部品にも同じ言語を（Setup.saveLang）
+        if (v === I18n.saved()) return;
+        const go = () => I18n.choose(v);
+        if (typeof Setup !== "undefined") Setup.saveLang(v).finally(go); else go();
+      }),
       choice(tr("Enter key"), [[null, auto], ["send", tr("Sends")], ["newline", tr("New line")]], Prefs.get("enter"),
         (v) => { Prefs.set("enter", v); render(); }),
       h("div", { class: "set-note muted small" }, tr("Ctrl/⌘+Enter always sends. When Enter sends, Shift+Enter makes a new line.")),

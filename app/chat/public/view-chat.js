@@ -13,7 +13,40 @@ function toolSummary(args) {
   return first ? first.split("\n")[0].slice(0, 80) : "";
 }
 
+// 0.2.0（12/01 本人の頼み）: while the model writes a tool call, say so with the tool's name and how much is written (dsh's tool-call-delta
+// chunks; before, the page dropped them, so a long call looked like a stop).  calls: Map(index -> {name, chars, done}).  "" = nothing to say.
+function toolNote(calls) {
+  const open = [...(calls || new Map()).values()].filter((c) => !c.done);
+  if (!open.length) return "";
+  const c = open[open.length - 1];
+  const text = tr("Writing a function call: {0} ({1} chars)", [c.name || tr("(name not decided yet)"), c.chars.toLocaleString()]);
+  return open.length > 1 ? `${text} · ${tr("{0} calls", [open.length])}` : text;
+}
+
 // 10/31: only the words (an image or file kept as an attachment ref shows as a picture or a card, media.js)
+// 11/27 (Sync-Strata 0.2.0, m1127-gui-timestamp): when a message was written (dsh's event time): the time today, with the day
+// before today, with the year in another year.  Numbers only, in the page's language (Intl).
+// 0.2.0（11/27 13:2x 本人）: to the second - today "5:08:42", another day "11/26(水) 5:08:42" (the page's language decides 12 / 24 hours)
+let stampFmt = null;
+const stampTime = (ms) => {
+  if (!stampFmt || stampFmt.lang !== I18n.lang) stampFmt = { lang: I18n.lang, f: new Intl.DateTimeFormat(I18n.locale, { hour: "numeric", minute: "2-digit", second: "2-digit" }) };
+  return stampFmt.f.format(new Date(ms));
+};
+function stampOf(ms) {
+  if (!ms) return "";
+  const d = new Date(ms), now = new Date();
+  if (d.toDateString() === now.toDateString()) return stampTime(ms);
+  return `${I18n.day(ms, d.getFullYear() !== now.getFullYear())} ${stampTime(ms)}`;
+}
+// 12/02（本人の頼み 4．LINE の形）: where: "user" (just left of your bubble, at its bottom), "inline" (after the last words of the reply;
+// on the next line when they leave no room), "below" (under a reply that ends in a code block, a list, a table, a quote...),
+// "below loose" (under a reply that ends in a tool row or its thinking)
+function timeLine(ms, where) {
+  const s = stampOf(ms);
+  const tag = where === "below" || where === "below loose" ? "div" : "span";
+  return s ? h(tag, { class: `msg-time ${where}`, title: new Date(ms).toLocaleString(I18n.locale) }, s) : null;
+}
+
 function textOnly(content) {
   return (content || []).map((b) => (b.type === "text" ? b.text : (b.type === "image" || b.type === "file") && !b.attachment ? (b.type === "image" ? tr("[image]") : tr("[file]")) : "")).join("");
 }
@@ -25,16 +58,16 @@ function textOf(content) {
 // --- the context meter at the top right (10/30) ---
 // dsh keeps the size of the next request per session (the contextPressure projection: the prompt the last request
 // read, plus what the conversation grew by since) and the route's window; the desktop UI's meter shows the same.
-// Compaction starts at min(thresholdRatio of the window, window - the model's reply cap - 8192): compaction-basic's
+// Compaction starts at min(thresholdRatio of the window, window - the model's reply cap - headroom): compaction-basic's
 // thresholdRatio and headroomTokens in the dsh profile (cordis.patch.yml). dsh does not report
 // the threshold itself, so these two follow that file: 11/6 the window 262,144 and thresholdRatio 0.9 -> 235,929
 // (it was 0.8 of 122,880: 98,304). Change them here too when the file changes.
-// 11/16 係 G2 (本人「ここちゃんと自動で更新するような仕組みに」): 決め打ち（0.9・8192・返事の上限 16384）では，返事の上限が
+// 11/16 係 G2 (作者の決め：ここを自動で更新する仕組みにする): 決め打ち（0.9・8192・返事の上限 16384）では，返事の上限が
 // 65,536 の設定（実際の起動の道具の表）と食い違い 230K と出ていた（本当は 188,416）．中継の GET /m/strata/ctx が，起動のたびに
 // 起動の道具が書く 2 つのファイル（dsh-ctx.patch.yml・cordis.patch.yml）から，dsh が実際に使う値を読んで返すので，それを使う．
 // 設定を変えて dsh を起こし直したあとは，次に画面を開いたとき（30 秒以内の読み直し）に新しい値になる．読めないときだけ下の決め打ち．
 const COMPACT_RATIO = 0.9;
-const COMPACT_HEADROOM = 8192;
+const COMPACT_HEADROOM_DIV = 8;   // 11/30 (the Discord report): the headroom is 1/8 of the window, as sync_ctx.py's DSH_TABLE (was 8192)
 
 const CtxNum = (() => {
   let v = null, at = 0, pending = null;
@@ -66,7 +99,7 @@ function ctxInfo(sessionId) {
   const used = pr.projectedTokens != null ? pr.projectedTokens : pr.pressureTokens;
   const n = CtxNum.get();
   const nm = n && ((sel && n.models && n.models[sel.model]) || n);
-  let compactAt = null, ratio = COMPACT_RATIO, head = COMPACT_HEADROOM, cap = (m && m.maxTokens) || 16384;
+  let compactAt = null, ratio = COMPACT_RATIO, head = win ? Math.floor(win / COMPACT_HEADROOM_DIV) : 8192, cap = (m && m.maxTokens) || 16384;
   if (n && nm && n.headroom != null && n.threshold_ratio != null) { ratio = n.threshold_ratio; head = n.headroom; cap = nm.max_tokens; }
   if (win) compactAt = Math.max(0, Math.min(Math.floor(win * ratio), win - cap - head));
   return { used: used == null ? null : used, win, compactAt, breakdown: p.contextBreakdown || null,
@@ -178,7 +211,15 @@ function ChatView(go, sessionId, subInfo) {
     seatBar.classList.toggle("hidden", !show);
     if (show && !seatBar.firstChild) seatBar.replaceChildren(SeatShort.el());
   };
-  const seatCheck = (text) => { if (SeatShort.has(text)) { seatSeen = true; renderSeat(); } return text; };
+  const seatCheck = (text) => { if (SeatShort.has(text)) { seatSeen = true; renderSeat(); } efailCheck(text); return text; };
+  // 0.2.0（11/27 エンジン 3）: the engine stopped partway (engine_failed): one line above the box until the next message is sent
+  const efailBar = h("div", { class: "seat-bar hidden" });
+  let efailSeen = false;
+  const renderEfail = () => {
+    efailBar.classList.toggle("hidden", !efailSeen);
+    if (efailSeen && !efailBar.firstChild) efailBar.replaceChildren(EngineFailedNote.el());
+  };
+  function efailCheck(text) { if (EngineFailedNote.has(text)) { efailSeen = true; renderEfail(); } }
   const archivedBar = h("div", { class: "archived-bar hidden" },
     h("span", { class: "grow" }, tr("Archived. Restore it to continue.")),
     h("button", { class: "btn primary slim", type: "button", onclick: () => setArchived(sessionId, false) }, tr("Restore")));
@@ -191,6 +232,7 @@ function ChatView(go, sessionId, subInfo) {
     // 11/15: 押した瞬間に仮の吹き出しを出し，送るのは Outbox が裏で（composer.js）
     optimistic: true,
     onSend: (text, atts) => {
+      if (efailSeen) { efailSeen = false; renderEfail(); }   // 0.2.0（11/27）: a new message: the note of the last one goes
       Outbox.send(sessionId, text, atts, () => (atts && atts.length
         ? Attach.send({ sessionId, text, atts, mode: "queue", sel: Store.selection(sessionId) })
         : Api.prompt(sessionId, text, "queue")), { floor: ready ? lastSeq : null, inboxSeen: new Set(inboxItems().map((x) => x.m.id)) });
@@ -202,8 +244,11 @@ function ChatView(go, sessionId, subInfo) {
   const el = h("div", { class: `screen chat${subInfo ? " sub" : ""}` },
     h("header", { class: "topbar" },
       h("button", { class: "icon-btn back-btn", type: "button", "aria-label": tr("Back"), onclick: () => go(subInfo ? Store.routeOf(subInfo.parentId) : "#/", "back"), html: ICONS.back }),
-      h("button", { class: "topbar-center", type: "button", "aria-label": tr("Session actions"), onclick: () => openMenu() }, titleEl, subEl), meter, more),
-    scroller, jump, h("div", { class: "bottom" }, seatBar, subBar, queue, archivedBar, composer.el));
+      // 0.2.0（11/27 ⑦）: on a phone the floating Strata pill sits in the header, under the title (chat-pill-slot keeps its room;
+      // shown only while the pill floats): the header has a background, so the pill never covers the messages scrolled under it
+      h("button", { class: "topbar-center", type: "button", "aria-label": tr("Session actions"), onclick: () => openMenu() }, titleEl, subEl,
+        h("span", { class: "chat-pill-slot", "aria-hidden": "true" })), meter, more),
+    scroller, jump, h("div", { class: "bottom" }, seatBar, efailBar, subBar, queue, archivedBar, composer.el));
 
   let ready = false; // set once the opening snapshot is drawn: later entries rise in, the history does not
   let stopFollow = null;
@@ -284,7 +329,9 @@ function ChatView(go, sessionId, subInfo) {
           const said = textOnly(d.content);
           if (subInfo && !subTitle) { subTitle = said.trim().split("\n")[0].slice(0, 40); renderHeader(); }
           const media = Media.strip(sessionId, d.content, "end"); // 10/31: the pictures and files you sent
-          const node = h("div", { class: `msg user${media ? " with-media" : ""}` }, said.trim() ? Copy.mark(h("div", { class: "bubble" }, said), said) : null, media);
+          // 11/27 (0.2.0) when it was written; 12/02: just left of the bubble (and the pictures under it), at their bottom (LINE)
+          const node = h("div", { class: `msg user${media ? " with-media" : ""}` }, timeLine(e.time, "user"),
+            h("div", { class: "user-col" }, said.trim() ? Copy.mark(h("div", { class: "bubble" }, said), said) : null, media));
           if (claimPending(e, said)) node.dataset.claimed = "1"; // 11/15: 仮の吹き出しと入れ替え（出し直しの動きは付けない）
           return [node];
         }
@@ -319,6 +366,16 @@ function ChatView(go, sessionId, subInfo) {
             const x = toolEntry(b.id, b.name, b.arguments);
             if (x) out.push(x);
           }
+        }
+        // 11/27 (0.2.0): when it was written.  12/02（本人の頼み 4．LINE の形）: at the end of the message - after the last words of its last
+        // paragraph (on the next line when they leave no room); just under it when it ends otherwise (a code block, a list, a table, a quote,
+        // a rule, a heading, a tool row, thinking)
+        const last = out[out.length - 1];
+        if (last) {
+          const md = last.classList && last.classList.contains("assistant") ? last : null;
+          const end = md ? md.lastElementChild : null;
+          if (end && end.tagName === "P") { const when = timeLine(e.time, "inline"); if (when) end.append(when); }
+          else { const when = timeLine(e.time, md ? "below" : "below loose"); if (when) out.push(when); }
         }
         // the speed of the Strata request behind this message, under it (filled in once found: strata.js)
         const src = (d.message && d.message.source) || {};
@@ -424,6 +481,7 @@ function ChatView(go, sessionId, subInfo) {
       if (live.frame) cancelAnimationFrame(live.frame);
       if (live.timer) clearTimeout(live.timer);
       live.el.remove();
+      StageLive.end(sessionId, live.attemptId);   // 12/02
     }
     live = null;
   }
@@ -431,7 +489,7 @@ function ChatView(go, sessionId, subInfo) {
   function startLive(attemptId) {
     dropLive();
     const body = h("div", { class: "md" });
-    const count = h("span", { class: "think-count" }, thinkingCount(sessionId));
+    const count = h("span", { class: "think-count" });
     // 11/10: 考え中でも押すと思考の中身が見られる（本人）．できあがった返事の「思考（N 字）」と同じ開け閉めで，開いている間は
     // 届いた分がそのまま足されていく．本文が出始めたら見出しを「思考（N 字）」に替えて残す（できあがりと同じ見た目）
     const spin = h("span", { class: "spinner small" });
@@ -439,28 +497,89 @@ function ChatView(go, sessionId, subInfo) {
     const rbody = h("div", { class: "reasoning-body" });
     const think = h("details", { class: "reasoning live-think-box hidden" }, h("summary", { class: "live-think muted" }, spin, label, count), rbody);
     think.addEventListener("toggle", () => { if (think.open && live) rbody.textContent = live.rtext; });
-    live = { attemptId, text: "", reasoning: 0, rtext: "", el: h("div", { class: "msg assistant live" }, think, body), body, think, count,
-      spin, label, rbody, frame: 0, timer: 0, drawn: 0, md: Md.stream(body) };
+    // 0.2.0（11/27 本人の頼み ⑩）: 読み込み中・書き込み中も，左上と同じ形（「読み込み中 42% 5,000tok 812tok/s」）でこの欄に出す．
+    // 読み込み中は欄の上（まだ思考が無い），書き込み中は思考の下．考え中は思考の見出しが同じ形になる（liveStage）
+    const toolText_ = h("span", { class: "live-stage-text" });
+    const toolLine = h("div", { class: "live-stage muted hidden" }, h("span", { class: "spinner small" }), toolText_);
+    const stageText_ = h("span", { class: "live-stage-text" });
+    const stage = h("div", { class: "live-stage muted hidden" }, h("span", { class: "spinner small" }), stageText_);
+    live = { attemptId, text: "", reasoning: 0, rtext: "", el: h("div", { class: "msg assistant live" }, think, stage, toolLine, body), body, think, count,
+      spin, label, rbody, stage, stageText: stageText_, toolLine, toolText: toolText_, calls: new Map(), frame: 0, timer: 0, drawn: 0, md: Md.stream(body) };
+    StageLive.begin(sessionId, attemptId);   // 12/02: this answer's own stream decides the stage once it has begun
     keepBottom(() => asks.before(live.el));
     if (ready) rise(live.el);
+    // 12/02（本人の頼み 1）: the numbers move every frame (StageLive: nothing more is asked of the relay or the engine)
+    const L = live;
+    StageLive.bind(count, () => (live === L ? countText() : ""));
+    StageLive.bind(stageText_, () => (live === L ? lineText() : ""));
+    liveView();
   }
 
-  function liveChunk(c) {
+  // 0.2.0（11/27 ⑩）: the stage of this chat in the same form as the pill.  12/02（本人の頼み 2）: one stage at a time, in this order -
+  // 読み込み中 → 考え中 → 「思考（N 字）」に変わり，その下に書き込み中（と関数を生成中）．The stage is StageLive's (this answer's stream once
+  // it has begun - the relay is up to 2 s late - else the relay's).  Before, 読み込み中 stayed beside 考え中 until the relay caught up, and
+  // 考え中 stayed while a tool call was written (only the answer's words closed it).  An older relay (no stages) keeps the old lines.
+  const thinkingNow = (ph) => (ph ? ph === "thinking" : live.reasoning > 0 && !live.text && !live.calls.size);
+  function countText() {
+    const ph = StageLive.stageOf(sessionId);
+    if (ph === "thinking") { const p = StageLive.parts(StageLive.view(sessionId)); return p ? p.nums : ""; }
+    return !ph && thinkingNow(ph) ? thinkingCount(sessionId) : "";
+  }
+  function lineText() {
+    const ph = StageLive.stageOf(sessionId);
+    if (ph !== "reading" && ph !== "writing") return "";
+    const p = StageLive.parts(StageLive.view(sessionId));
+    return p ? `${p.label} ${p.nums}`.trim() : ph === "reading" ? tr("Reading") : tr("Writing");
+  }
+  function liveView() {
+    if (!live) return;
+    const ph = StageLive.stageOf(sessionId);
+    const thinking = thinkingNow(ph);
+    keepBottom(() => {
+      live.think.classList.toggle("hidden", !(thinking || live.reasoning > 0));
+      live.spin.classList.toggle("hidden", !thinking);
+      const label = thinking ? (ph ? tr("Thinking") : tr("Thinking…")) : tr("Thinking ({0} chars)", [live.rtext.length]);
+      if (live.label.textContent !== label) live.label.textContent = label;
+      const nums = countText();   // the texts at once with the lines (not one frame later, when StageLive's next round comes)
+      if (live.count.textContent !== nums) live.count.textContent = nums;
+      const line = lineText();
+      if (live.stageText.textContent !== line) live.stageText.textContent = line;
+      live.stage.classList.toggle("hidden", !(ph === "reading" || ph === "writing"));
+      const note = ph === "reading" || thinking ? "" : toolNote(live.calls);
+      live.toolLine.classList.toggle("hidden", !note);
+      if (note && live.toolText.textContent !== note) live.toolText.textContent = note;
+    });
+  }
+
+  function liveChunk(c, n = 1) {
     if (!live || !c) return;
-    if (c.type === "text-delta") live.text += c.text;
-    else if (c.type === "reasoning-delta") { live.reasoning += c.text.length; live.rtext += c.text; }
+    if (c.type === "text-delta") { live.text += c.text; StageLive.chunk(sessionId, "text", n); }
+    else if (c.type === "reasoning-delta") { live.reasoning += c.text.length; live.rtext += c.text; StageLive.chunk(sessionId, "reasoning", n); }
+    else if (c.type === "tool-call-delta") { noteCall(c); StageLive.chunk(sessionId, "tool", n); }   // 12/01: the tool's name and its characters
+    else if (c.type === "block-end" && c.block && c.block.type === "tool-call") endCall(c.index);
     else return;
     scheduleLive();
+  }
+
+  function noteCall(c) {
+    const t = live.calls.get(c.index) || { name: "", chars: 0, done: false };
+    if (c.name) t.name = c.name;
+    if (typeof c.argumentsDelta === "string") t.chars += c.argumentsDelta.length;
+    live.calls.set(c.index, t);
+  }
+  function endCall(index) {
+    const t = live.calls.get(index);
+    if (t) t.done = true;
   }
 
   // 11/15: 届くたび（最大で毎コマ）に全文を描き直していたのを，LIVE_MS に 1 回へ間引く．PC で同じ GPU の LLM と
   // 画面が取り合い，decode が遅くなっていた（本人）．届いた分はためておき次の 1 回でまとめて描く．最初の 1 回はすぐ描く．
   // 本文は Md.stream で確定した塊を残し最後の塊だけ描き直す．生成の終わり（end）は全文を描き直す（drawLive(true)）．
-  // 11/15 朝（本人「スマホは元に戻したほうがいいかも．PC も文字だけは低間隔で．GPU への負担は抑えたまま」）: 間隔を機器で分ける．
+  // 11/15 朝（作者の決め：スマホは元の間隔に戻し，PC も文字だけは短い間隔で．GPU への負担は抑えたまま）: 間隔を機器で分ける．
   // スマホ（指で触る機器）は元どおり届くたび（最大で毎コマ）．描くのはスマホの GPU で，PC の LLM とは取り合わない．
   // PC（マウスのある機器．fx.js と同じ見分け）は LIVE_MS_PC に 1 回＝文字は 1 秒 10 回．飾り（fx.js）は 1 秒 4 段のまま．
   // どちらも Md.stream で最後の塊だけ描き直すので，1 回の描画は 11/14 まで（全文の入れ替え）より軽い．
-  // 11/16 本人の実機チェック「PC の画面のフレームレートが低すぎる（文字もアニメーションも）」: PC も毎コマ（requestAnimationFrame）に戻す．
+  // 11/16 作者の実機チェック（PC の画面のフレームレートが低すぎる．文字もアニメーションも）: PC も毎コマ（requestAnimationFrame）に戻す．
   // 11/15 は PC を 100 ms に 1 回（1 秒 10 回）にしたが，かくついて見えた．GPU の取り合いは，毎コマの描き直しの量を減らして抑える:
   // 本文は Md.stream が最後の塊だけ描き直す／メッセージは CSS の contain で描き直しの範囲を絞る（app.css 11/16）／窓が裏の間は
   // requestAnimationFrame が止まる（届いた分はためておき，戻ったら 1 回で描く）／飾りは合成器だけで回る transform・opacity のみ（fx.js・app.css）．
@@ -488,12 +607,7 @@ function ChatView(go, sessionId, subInfo) {
     if (live.timer) { clearTimeout(live.timer); live.timer = 0; }
     live.drawn = performance.now();
     keepBottom(() => {
-      live.think.classList.toggle("hidden", !live.reasoning);
-      if (live.text && !live.spin.classList.contains("hidden")) {   // 本文が出始めた: 考え終わり
-        live.spin.classList.add("hidden");
-        live.count.textContent = "";
-      }
-      if (live.text) live.label.textContent = tr("Thinking ({0} chars)", [live.rtext.length]);
+      liveView();   // 12/02: which lines show (one stage at a time), the thinking's title; the numbers are StageLive's
       if (live.think.open) {   // 11/10: 欄の一番下まで送ってあれば，届いた分に付いて下へ送り続ける（上に戻して読んでいる間は動かさない）
         const rb = live.rbody;
         const atEnd = rb.scrollTop + rb.clientHeight >= rb.scrollHeight - 16;
@@ -507,8 +621,9 @@ function ChatView(go, sessionId, subInfo) {
   function seedLive(attempt) {
     startLive(attempt.attemptId);
     for (const r of attempt.stream || []) {
-      if (r.type === "text-chunks") liveChunk({ type: "text-delta", text: r.texts.join("") });
-      else if (r.type === "reasoning-chunks") liveChunk({ type: "reasoning-delta", text: r.texts.join("") });
+      const n = Array.isArray(r.texts) ? r.texts.length : 1;   // 12/02: the pieces that came in (the stream's own count)
+      if (r.type === "text-chunks") liveChunk({ type: "text-delta", text: r.texts.join("") }, n);
+      else if (r.type === "reasoning-chunks") liveChunk({ type: "reasoning-delta", text: r.texts.join("") }, n);
       else if (r.type === "chunk") liveChunk(r.chunk);
     }
   }
@@ -602,10 +717,8 @@ function ChatView(go, sessionId, subInfo) {
     }
     titleEl.textContent = Store.title(sessionId);
     const w = Store.workspaceOf(sessionId);
-    const st = Store.S.strata;
-    let sub = w ? Store.workspaceName(w) : "";
-    if (running() && st && st.online && st.state !== "idle") sub += `${sub ? " • " : ""}${strataPill().textContent}`;
-    subEl.textContent = sub;
+    // 0.2.0（11/27 本人の頼み ⑥）: the Strata state under the title is gone (the pill shows it: on a phone it floats over this screen)
+    subEl.textContent = w ? Store.workspaceName(w) : "";
     // the context meter replaces the spinner; while the agent runs a short arc circles the ring
     ctxRingUpdate(meter, ctxInfo(sessionId), running());
     const archived = Store.isArchived(sessionId);
@@ -696,16 +809,19 @@ function ChatView(go, sessionId, subInfo) {
         sheetItem("restore", tr("Reload"), () => { s.close(true); follow(); }),
         sheetItem("file", tr("Copy conversation"), () => { s.close(true); copyConversation(); }),
         subCount() ? sheetItem("tool", tr("Subagents ({0})", [subCount()]), () => { s.close(true); openSubsSheet(); }) : null,
+        sheetItem("laptop", tr("Token totals"), () => { s.close(true); openUsageSheet(sessionId); }),   // 0.2.0 ⑪: this subagent's own
         sheetItem("back", tr("Back to the parent conversation"), () => { s.close(true); go(Store.routeOf(subInfo.parentId), "back"); }),
         h("div", { class: "sheet-foot muted small" }, `ID: ${sessionId}`)]);
       return;
     }
     openSessionActions(sessionId, {
-      after: (kind) => { if (kind === "archive") go("#/", "back"); },
+      after: (kind) => { if (kind === "archive" || kind === "purge") go("#/", "back"); },   // 11/27: and after deleting it completely
+      go,
       extra: (close) => [
         sheetItem("restore", tr("Reload"), () => { close(true); follow(); }),
         sheetItem("file", tr("Copy conversation"), () => { close(true); copyConversation(); }),
         subCount() ? sheetItem("tool", tr("Subagents ({0})", [subCount()]), () => { close(true); openSubsSheet(); }) : null,
+        sheetItem("laptop", tr("Token totals"), () => { close(true); openUsageSheet(sessionId); }),   // 0.2.0 ⑪: each chat and the total
         permissionItem(sessionId, () => { close(true); openPermissionSheet(sessionId); }),
         sheetItem("power", tr("Start / stop Strata"), () => { close(true); openStrataSheet(); }),
         running() ? sheetItem("stop", tr("Stop the run"), () => { close(true); Api.cancel(sessionId).catch((e) => toast(errorText(e))); }, "bad") : null,
@@ -845,7 +961,7 @@ function ChatView(go, sessionId, subInfo) {
     if (["sessions", "status", "projections", "workspaces", "strata", "catalog"].includes(topic)) renderHeader();
     if (topic === "sessions" || topic === "status") { renderSubBar(); refreshSubLinks(); }
     if (topic === "strata") renderSeat();
-    if (topic === "strata" && live && !live.text) live.count.textContent = thinkingCount(sessionId);
+    if (topic === "strata" && live) liveView();   // 0.2.0 ⑩: 読み込み中・考え中・書き込み中（左上と同じ形）．12/02: 1 つずつ
     if (topic === "projections" && (!id || id === sessionId)) renderQueue();
     if (topic === "pending") renderAsks();
     if (topic === "error" && id === sessionId) log.append(h("div", { class: "marker bad" }, seatCheck(Store.S.errors.get(sessionId))));

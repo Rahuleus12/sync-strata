@@ -100,6 +100,14 @@ def ver_key(v):
     return out
 
 
+def is_older(new, cur):
+    """12/09 エンジン 3（直し 1．0.2.0 の日常で「設定 → 更新」が 0.1.4 の dsh を出した件）: 置き場の版 new が入っている版 cur より古いか．
+    古い置き場からは部品を 1 つも入れない（同じ版の部品の作り直し＝rebuild に見えても，古い版の物に戻すだけ）．
+    どちらかの版が分からない（'?' など数で始まらない）時は古いとしない（前と同じく部品を比べる）．比べ方は ver_key のまま"""
+    known = lambda v: bool(v) and v[0].isdigit()
+    return known(new) and known(cur) and ver_key(new) < ver_key(cur)
+
+
 def sha256(p):
     h = hashlib.sha256()
     with open(p, 'rb') as f:
@@ -357,13 +365,21 @@ def plan_components(m, state, force=False):
     """入れ替わる部品の一覧（配布の道具 installer.ps1 の Get-Plan と同じ決め方．ただしファイルは調べず，入れた先の記録（state.json）と比べる）"""
     have_all = state.get('components') or {}
     skip = state.get('skip') or {}
+    # 12/04 エンジン 3（Melc の部品 engine-<種類>-q4_lite）: この PC が入れている世代（variant のある部品を 1 つでも入れていれば，その variant）．
+    # 配布の道具（installer.ps1・setup.sh の 2 回目）は PC に合う variant の部品を全部入れるので，同じ variant の新しい部品（形のエンジン）は
+    # 「新しく入る」に数える（前は数えず，更新の窓の一覧と落とす大きさから約 0.7 GB 抜けた．それだけが新しい版では「更新なし」と出た）
+    # 注（エンジン 2 のレビュー 21:5x．直さない．前からある形と同じ向き）: kinds は「入れた部品の variant」で，配布の道具は「今の GPU の
+    # variant」で入れる．(a) GPU を替えた PC（cuda12 → cuda13）は，窓が cuda12 の q4_lite を数え，道具は cuda13 の物を入れる（元のエンジンも
+    # 同じずれ）．(b) 2 つの variant の部品が state に残る PC は，両方の q4_lite を数え，道具は 1 つだけ入れる（約 0.7 GB 多く出る）．
+    # 直すなら kinds を state の記録の GPU の variant に絞る（今の state には無い）．0.2.0 の後で
+    kinds = {c.get('variant') for c in m.get('components') or [] if c.get('variant') and c.get('id') in have_all}
     out = []
     for c in m.get('components') or []:
         cid = c.get('id')
         if not cid:
             continue
         have = have_all.get(cid)
-        if c.get('variant') and not have:     # 入れていない世代のエンジンは数えない（入れるのは PC に合う 1 つだけ）
+        if c.get('variant') and not have and c.get('variant') not in kinds:   # 入れていない世代のエンジンは数えない（入れるのは PC に合う 1 つだけ）
             continue
         action, why = None, ''
         if not have:
@@ -450,18 +466,27 @@ def check(here, o):
             new = m.get('release') or '?'
             comps = plan_components(m, state, o['force'])
             newer = ver_key(new) > ver_key(cur)
+            older = is_older(new, cur)
+            # 12/09（直し 1）: 古い置き場の部品は出さない（available は偽，components は空）．前は版が古くても部品の比べだけで
+            # available を真にしていたので，0.2.0 の家に 0.1.4 の dsh（同じ版 0.2.0-rc.2 の 11/21 の組み）が「作り直し」として出て，
+            # 押すと戻っていた．出さなかった部品の名前だけ held_back に残す（確かめ用．画面は使わない）
+            held = [c['id'] for c in comps] if older else []
+            if older:
+                comps = []
             notes = m.get('notes') or m.get('release_notes')
             page = re.sub(r'/releases/.*$', '/releases', feed.place) if feed.place.startswith('https://github.com/') else ''
-            out.update(ok=True, kind='feed', how=feed.how, release=new, newer=newer, older=ver_key(new) < ver_key(cur),
+            out.update(ok=True, kind='feed', how=feed.how, release=new, newer=newer, older=older,
                        available=bool(newer or comps), components=comps,
                        download_bytes=sum(c['download_bytes'] for c in comps), installed_bytes=sum(c['installed_bytes'] for c in comps),
                        built=m.get('built'), page=page)
+            if held:
+                out['held_back'] = held
             if isinstance(notes, (str, dict)):
                 out['notes'] = notes if isinstance(notes, str) else {str(k): str(v) for k, v in notes.items()}
             return out
         if zipinfo:
             out.update(ok=True, kind='zip', release=zipinfo[0], newer=ver_key(zipinfo[0]) > ver_key(cur), available=ver_key(zipinfo[0]) > ver_key(cur),
-                       zip=zipinfo[1], components=None)
+                       older=is_older(zipinfo[0], cur), zip=zipinfo[1], components=None)   # 12/09（直し 1）: older も（--source の古い zip の時の画面の文）
             return out
         # 置き場に届かない．手で置く方法を添える
         dirs = download_dirs(here, app)
@@ -573,6 +598,14 @@ def main(here, argv):
                     return 2
         new = feed.m.get('release') or '?'
         say(f'   置き場の版 {new}（{feed.how}: {feed.place}）', f'   version there: {new} ({feed.how}: {feed.place})')
+        # 12/09（直し 1）: 置き場がいまより古い版なら，止めず・何も入れ替えずに終わる（--check の available と同じ決め）．前はここを通り過ぎて，
+        # 配布の道具の update が同じ版で中身の違う部品（0.1.4 の dsh）を入れ直し，state の版も古い版の名前にしていた．
+        # --force でも入れない（古い版の部品だけが混ざり，版の名前も戻る）．前の版に戻すのは rollback
+        if is_older(new, cur):
+            say(f'   置き場の版 {new} は、いまの版 {cur} より古いので、何も入れ替えません。前の版に戻すときは {"rollback.cmd" if WIN else "rollback.sh"} を流してください。',
+                f'   the version there ({new}) is older than this one ({cur}): nothing is replaced. To go back to the previous version, run {"rollback.cmd" if WIN else "rollback.sh"}.')
+            say('')
+            return 0
         # 3. 新しい配布の道具（部品 pack の installer.ps1・setup.sh）
         pc = next((c for c in feed.m.get('components', []) if c.get('id') == 'pack'), None)
         if not pc:
@@ -606,7 +639,11 @@ def main(here, argv):
             with z.open(tool) as r, open(os.path.join(tmp, tool), 'wb') as w:
                 shutil.copyfileobj(r, w)
         # 4. 止める（版が変わるときだけ．同じ版なら確かめだけで，直す物があれば配布の道具が「動いている」と知らせる）
-        if (new != cur or o['force']) and not o['no_stop']:
+        # 12/07（無検閲の直し 1）: 同じ版でも作り直しの部品（plan_components の rebuild）があれば止める（動いたままだと配布の道具が rc 7 で何もしない）
+        rebuilt = [c['id'] for c in plan_components(feed.m, state, o['force']) if c['action'] == 'rebuild'] if new == cur else []
+        if (new != cur or o['force'] or rebuilt) and not o['no_stop']:
+            if rebuilt:
+                say(f'   同じ版の作り直し（{"・".join(rebuilt)}）を入れます。', f'   same version, rebuilt parts ({", ".join(rebuilt)}): installing them.')
             py = os.path.join(app, 'app', 'python', 'python.exe' if WIN else os.path.join('bin', 'python3'))
             sy = os.path.join(app, 'app', 'launcher', 'sync.py')
             if os.path.isfile(py) and os.path.isfile(sy):
@@ -677,6 +714,9 @@ def report(rc):
     elif rc == 7:
         say('!! アプリが動いているので入れ替えませんでした。アプリを閉じてから、もう一度流してください。',
             '!! the app is running, so nothing was replaced. Close it and run the update again.')
+    elif rc == 8:   # 12/04 エンジン 3（検閲解除の直し 3．エンジン 2 のレビュー 18:17 の (f)）: 配布の道具の「一部だけ入れ替えた」
+        say(f'!! 一部の部品だけ新しくなりました（GPU のエンジンは前の版。版は {after}）。もう一度更新を流してください。',
+            f'!! only some parts were updated (the GPU engine is the previous version; version {after}). Run the update again.')
     else:
         say(f'!! 更新は済みませんでした（終了コード {rc}。版は {after}）。上の「失敗」「断った」の行を見てください。',
             f'!! the update did not finish (exit {rc}; version {after}). See the lines above.')

@@ -234,6 +234,168 @@
     "tokenizer",
     "mmproj"
    ]
+  },
+  {
+   "id": "sync-l",
+   "name": "Sync-L",
+   "preset": "syncl",
+   "match": "sync-l",
+   "description": {
+    "ja": "最高品質。RAM 64GB 以上向け",
+    "en": "Highest quality. For 64 GB of RAM or more",
+    "zh": "最高质量。适合 64GB 及以上内存"
+   },
+   "hf": {
+    "repo": "sync-strata/Sync-L",
+    "revision": "ad600c825244612cebd9461992085d24f8f4dae9",
+    "repo_type": "model"
+   },
+   "files": [
+    {
+     "path": "MANIFEST.json",
+     "bytes": 3599
+    },
+    {
+     "path": "r1q2_pack.json",
+     "bytes": 257
+    },
+    {
+     "path": "dense_nq.txt",
+     "bytes": 2013
+    },
+    {
+     "path": "native_experts.txt",
+     "bytes": 3552
+    },
+    {
+     "path": "r1q2.txt",
+     "bytes": 3829
+    },
+    {
+     "path": "hadamard.txt",
+     "bytes": 8938
+    },
+    {
+     "path": "compat-bf16.json",
+     "bytes": 36116
+    },
+    {
+     "path": "index.txt",
+     "bytes": 93669
+    },
+    {
+     "path": "conversions.json",
+     "bytes": 151849
+    },
+    {
+     "path": "experts_k.txt",
+     "bytes": 358331
+    },
+    {
+     "path": "dense_nq.bin",
+     "bytes": 755548160
+    },
+    {
+     "path": "dense.bin",
+     "bytes": 1538035200
+    },
+    {
+     "path": "experts.v2.bin",
+     "bytes": 45297862656
+    }
+   ],
+   "local_dir": "sync-l-sb",
+   "experts_gib": 42.19,
+   "fits_ram_gib": 64,
+   "default_r": 7,
+   "needs": [
+    "native-gguf",
+    "mtp-rt",
+    "tokenizer",
+    "mmproj"
+   ],
+   "note": "11/30 本人: Sync-L も一覧に（RAM 64 GB 以上向け．fits_ram_gib 64）．11/30 本物のエンジンで起動と会話を確かめた．12/01 本人: pending を外した（Hugging Face に上げる時に，上げた commit に tag v1 を付ける．落とすのは v1）．",
+   "pending": false
+  },
+  {
+   "id": "melc-l",
+   "name": "Melc-L",
+   "preset": "melcl",
+   "match": "melc-l",
+   "shape": "q4_lite",
+   "base_name": "Qwen4-35B-A3B",
+   "description": {
+    "ja": "Qwen4 を元にした新しいモデル。RAM 32GB 向け",
+    "en": "A new model based on Qwen4. For 32 GB of RAM",
+    "zh": "基于 Qwen4 的新模型。适合 32GB 内存"
+   },
+   "hf": {
+    "repo": "sync-strata/Melc-L",
+    "revision": "65fb70169ffd86042db1c57ee135f94460e6c072",
+    "repo_type": "model"
+   },
+   "files": [
+    {
+     "path": "MANIFEST.json",
+     "bytes": 1896
+    },
+    {
+     "path": "compat-bf16.json",
+     "bytes": 85
+    },
+    {
+     "path": "r1q2_pack.json",
+     "bytes": 215
+    },
+    {
+     "path": "native_experts.txt",
+     "bytes": 1427
+    },
+    {
+     "path": "r1q2.txt",
+     "bytes": 3182
+    },
+    {
+     "path": "hadamard.txt",
+     "bytes": 7254
+    },
+    {
+     "path": "conversions.json",
+     "bytes": 13856
+    },
+    {
+     "path": "index.txt",
+     "bytes": 77158
+    },
+    {
+     "path": "expert-profile.bin",
+     "bytes": 81944
+    },
+    {
+     "path": "experts_k.txt",
+     "bytes": 146731
+    },
+    {
+     "path": "dense.bin",
+     "bytes": 809652736
+    },
+    {
+     "path": "experts.v2.bin",
+     "bytes": 12080381952
+    }
+   ],
+   "local_dir": "melc-l-sb",
+   "experts_gib": 11.25,
+   "fits_ram_gib": 32,
+   "needs": [
+    "melc-native-gguf",
+    "melc-ple",
+    "melc-mtp-rt",
+    "melc-tokenizer",
+    "melc-mmproj"
+   ],
+   "pending": false,
+   "note": "12/04 本人の決め（0.2.0 に Melc を入れる）．Qwen4-35B-A3B を Sync-L と同じ 3.0 ビット（SL3）で丸めた 1 つ．形は q4_lite で，エンジンは engine-<種類>-q4_lite（起動器が shape で選ぶ）．pack ができるまで pending（ファイル・大きさ・revision はその時に書く）．上げるのは本人の確かめの後．experts_gib は計画の見込み（12.08 GB）．自動の選び（管理の決め 17:27 の A．案 (b)）：手元が Melc だけの時と名指しの時に起こす．おすすめ・軽いモデルの勧めには入れない．名乗りと画面の題は base_name ＋ name（Qwen4-35B-A3B Melc-L）．12/04 23:5x files を本番の pack の MANIFEST から埋めた（12 ファイル，experts.v2.bin a996a87c…，experts_gib 11.25 は実物と同じ）．revision（タグ v1）は上げた後に確かめる．pending は上げてから外す"
   }
  ],
  "shared": [
@@ -343,7 +505,7 @@
    "optional": true,
    "hf": {
     "repo": "ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF",
-    "revision": "",
+    "revision": "ed59f92082b1e93c0e96d60a8b11aab089b52f09",
     "repo_type": "model"
    },
    "local_dir": ".",
@@ -354,6 +516,159 @@
      "sha256": "b1a82259702816a5330d7bd7607cd9676b11780e79ff7348c21103ff3ce49bd0"
     }
    ]
+  },
+  {
+   "id": "melc-native-gguf",
+   "name": "Melc の GGUF（語彙・幹の重みなど．幹の dense）",
+   "role": [
+    "--native",
+    "--native-dense-gguf",
+    "vision.model"
+   ],
+   "hf": {
+    "repo": "hiru2005/Melc-shared",
+    "revision": "604e3ee5967b35631fde6b07164d0fa5172514db",
+    "repo_type": "model"
+   },
+   "local_dir": "melc-shared",
+   "files": [
+    {
+     "path": "native-gguf/Melc-L-trunk40.gguf",
+     "bytes": 2569362144,
+     "sha256": "4e3fb5df6549b6d3af21f1b41d9bbe1fa50950544997a485992f342232eb93de"
+    }
+   ],
+   "pending": false,
+   "note": "12/04 Melc の共通の部品（Sync の native-gguf と同じ付け方）．ファイルは pack ができてから．12/04 23:4x ファイル・大きさ・sha256 を埋めた（23:40 に測った．置き場 hiru2005/Melc-shared（revision は上げた後に書く））．pending は上げてから外す．12/05 エンジン 3：置き場を models の下の melc-shared に分けた（12/04 は「.」で，Sync の mtp-rt・tokenizer と道のりが重なり，並べると Sync の物を上書きした．エンジン 2・管理 04:29〜04:33）．HF の中の道のりは同じ"
+  },
+  {
+   "id": "melc-ple",
+   "name": "Melc の n-gram の表（engram）",
+   "role": [
+    "--ple-gguf"
+   ],
+   "hf": {
+    "repo": "hiru2005/Melc-shared",
+    "revision": "604e3ee5967b35631fde6b07164d0fa5172514db",
+    "repo_type": "model"
+   },
+   "local_dir": "melc-shared",
+   "files": [
+    {
+     "path": "ple/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
+     "bytes": 11520258240,
+     "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+    }
+   ],
+   "pending": false,
+   "note": "12/04 Melc の共通の部品（Sync の ple と同じ付け方）．ファイルは pack ができてから．12/04 23:4x ファイル・大きさ・sha256 を埋めた（23:40 に測った．置き場 hiru2005/Melc-shared（revision は上げた後に書く））．pending は上げてから外す．12/05 エンジン 3：置き場を models の下の melc-shared に分けた（12/04 は「.」で，Sync の mtp-rt・tokenizer と道のりが重なり，並べると Sync の物を上書きした．エンジン 2・管理 04:29〜04:33）．HF の中の道のりは同じ"
+  },
+  {
+   "id": "melc-mtp-rt",
+   "name": "Melc の下書きの層（MTP）",
+   "role": [
+    "--mtp"
+   ],
+   "hf": {
+    "repo": "hiru2005/Melc-shared",
+    "revision": "604e3ee5967b35631fde6b07164d0fa5172514db",
+    "repo_type": "model"
+   },
+   "local_dir": "melc-shared",
+   "files": [
+    {
+     "path": "mtp-rt/dense.bin",
+     "bytes": 67713024,
+     "sha256": "3f14388cb204faea8d596a80fa262848785a3303a4ab0e06ba966e82690abf57"
+    },
+    {
+     "path": "mtp-rt/dense.txt",
+     "bytes": 1640,
+     "sha256": "9d475b858ef422d4ebd37bd5e554b736e37c24d067e301d1ea1a0d31492e8be5"
+    },
+    {
+     "path": "mtp-rt/draft_vocab.bin",
+     "bytes": 425196,
+     "sha256": "b1e1d3a7a9e4bf862dcd5923ce661fb59bbd07907e594df5cf86a62ac235cb91"
+    },
+    {
+     "path": "mtp-rt/experts.bin",
+     "bytes": 855638016,
+     "sha256": "ce12b1ecc17ca63297eaa2c10a1a64da1393767c07b9e0d59899ddf6638ed512"
+    },
+    {
+     "path": "mtp-rt/experts.txt",
+     "bytes": 93,
+     "sha256": "a691c21d8f93d6a5474799799bcf17c1cfa7002dab09d00da1227d9b2cd9c8fc"
+    }
+   ],
+   "pending": false,
+   "note": "12/04 Melc の共通の部品（Sync の mtp-rt と同じ付け方）．ファイルは pack ができてから．12/04 23:4x ファイル・大きさ・sha256 を埋めた（23:40 に測った．置き場 hiru2005/Melc-shared（revision は上げた後に書く））．pending は上げてから外す．12/05 エンジン 3：置き場を models の下の melc-shared に分けた（12/04 は「.」で，Sync の mtp-rt・tokenizer と道のりが重なり，並べると Sync の物を上書きした．エンジン 2・管理 04:29〜04:33）．HF の中の道のりは同じ．12/05 本人の決め（04:4x）：dense.bin の尾の使わない 2 つ（token_embd・output）を外した軽い版（mtp-rt-slim）．dense.bin 1,148,401,664 → 67,713,024 B"
+  },
+  {
+   "id": "melc-tokenizer",
+   "name": "Melc のトークナイザー（Qwen4 の型．pre=qwen4）",
+   "role": [
+    "tokenizer"
+   ],
+   "hf": {
+    "repo": "hiru2005/Melc-shared",
+    "revision": "604e3ee5967b35631fde6b07164d0fa5172514db",
+    "repo_type": "model"
+   },
+   "local_dir": "melc-shared",
+   "files": [
+    {
+     "path": "tokenizer/chat_template.jinja",
+     "bytes": 11670,
+     "sha256": "fa5c7fb06ab489f810663114f507c0473460162d89721c3b6b85081a1b65da4f"
+    },
+    {
+     "path": "tokenizer/merges.txt",
+     "bytes": 3600844,
+     "sha256": "080cf95432173729d160346b7882bd2a644b07f7a3813a3eb73f4e66787bfde9"
+    },
+    {
+     "path": "tokenizer/token_type.json",
+     "bytes": 744960,
+     "sha256": "4b6efcb1612066847b5ad7522d44908d311484f022bd521f470daa621c29db36"
+    },
+    {
+     "path": "tokenizer/tokenizer.json",
+     "bytes": 536,
+     "sha256": "3fb7a67360ce4d41c7092eb6411f8f4925bed65ea99cbe57ed19f2ffe4ae7ea5"
+    },
+    {
+     "path": "tokenizer/vocab.json",
+     "bytes": 5737005,
+     "sha256": "4ba64f0332abcfb0b600b7df1537d1e836e68009d5fb7cdb77339738dc6365c4"
+    }
+   ],
+   "pending": false,
+   "note": "12/04 Melc の共通の部品（Sync の tokenizer と同じ付け方）．ファイルは pack ができてから．12/04 23:4x ファイル・大きさ・sha256 を埋めた（23:40 に測った．置き場 hiru2005/Melc-shared（revision は上げた後に書く））．pending は上げてから外す．12/05 エンジン 3：置き場を models の下の melc-shared に分けた（12/04 は「.」で，Sync の mtp-rt・tokenizer と道のりが重なり，並べると Sync の物を上書きした．エンジン 2・管理 04:29〜04:33）．HF の中の道のりは同じ"
+  },
+  {
+   "id": "melc-mmproj",
+   "name": "Melc の画像の射影（mmproj）",
+   "role": [
+    "vision.mmproj"
+   ],
+   "hf": {
+    "repo": "hiru2005/Melc-shared",
+    "revision": "604e3ee5967b35631fde6b07164d0fa5172514db",
+    "repo_type": "model"
+   },
+   "local_dir": "melc-shared",
+   "files": [
+    {
+     "path": "mmproj-Qwen4-35B-A3B-BF16.gguf",
+     "bytes": 902822144,
+     "sha256": "db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e"
+    }
+   ],
+   "pending": false,
+   "note": "12/04 Melc の共通の部品（Sync の mmproj と同じ付け方）．ファイルは pack ができてから．12/04 23:4x ファイル・大きさ・sha256 を埋めた（23:40 に測った．置き場 hiru2005/Melc-shared（revision は上げた後に書く））．pending は上げてから外す．12/05 エンジン 3：置き場を models の下の melc-shared に分けた（12/04 は「.」で，Sync の mtp-rt・tokenizer と道のりが重なり，並べると Sync の物を上書きした．エンジン 2・管理 04:29〜04:33）．HF の中の道のりは同じ",
+   "optional": true
   }
  ],
  "note_shared": "11/15 app1115: 共通の部品（どのモデルにも要る物）．hf.repo が空のものは置き場が未定（作者が決める．それまではダウンロードできず，手元にあるかだけ見る）．sha256 があれば落とした後にそれで確かめ，無ければ大きさだけ．optional は無くても起動できる物．",

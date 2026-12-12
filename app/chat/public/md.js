@@ -1,5 +1,11 @@
 // A small Markdown renderer for model replies: fenced code, headings, lists, tables, quotes, paragraphs,
 // and inline code, bold and http(s) links. Everything is HTML-escaped first, so model text cannot inject markup.
+// 12/02 Sync-Strata 0.2.0 (case B, fix 5; the manager 22:21, found in the owner's use): a fence whose info string has a character
+// other than [\w+-] ("```f#", "```c#", "```ts foo.ts") was not a fence, and the paragraph loop stopped at once on its "```" line
+// without taking it: the page added "<p></p>" forever and the tab hung.  Now: an opening fence as CommonMark has it (``` with an info
+// string without "`", ~~~ with any), closed only by a line of the same character at least as long with nothing after it; a paragraph
+// always takes its first line; and render never stays on a line (a turn that took no line shows it as a paragraph and moves on).
+// Overlaid on DeepSeekHarness's file (public-overlay/OVERLAY.json keeps the sha256 it was made from).
 "use strict";
 
 const Md = (() => {
@@ -20,20 +26,35 @@ const Md = (() => {
   const isRule = (l) => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(l);
   const cells = (l) => l.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => inline(c.trim()));
   const LI = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;   // 一覧の項目の行（字下げ・印・本文）
+  // 12/02 案 B: an opening fence (CommonMark: ``` whose info string has no "`", or ~~~ with anything) -> [fence, info]; a closing one is the
+  // same character, at least as long, and nothing else on the line
+  function openFence(l) {
+    const m = l.match(/^\s*(`{3,})([^`]*)$/) || l.match(/^\s*(~{3,})(.*)$/);
+    return m ? [m[1], m[2].trim()] : null;
+  }
+  const closesFence = (l, f) => { const t = l.trim(); return t.length >= f.length && t.startsWith(f) && [...t].every((c) => c === f[0]); };
 
   // marks (11/15, optional): gets the line number where each top-level block starts (used by stream below; the output is the same)
   function render(src, marks) {
     const lines = String(src || "").replace(/\r\n?/g, "\n").split("\n");
     const out = [];
     let i = 0;
+    let was = -1;      // 12/02 案 B: the line the turn before began on
     while (i < lines.length) {
+      if (i === was) {  // that turn took no line (it must not happen): show the line as it is and go on, never round again on it
+        out.push(`<p>${inline(lines[i])}</p>`);
+        i++;
+        was = -1;
+        continue;
+      }
+      was = i;
       const line = lines[i];
       if (marks && line.trim()) marks.push(i);
-      const fence = line.match(/^\s*(```+|~~~+)\s*([\w+-]*)\s*$/);
+      const fence = openFence(line);
       if (fence) {
         const body = [];
         i++;
-        while (i < lines.length && !lines[i].trim().startsWith(fence[1])) body.push(lines[i++]);
+        while (i < lines.length && !closesFence(lines[i], fence[0])) body.push(lines[i++]);
         i++;
         out.push(`<pre><code>${esc(body.join("\n"))}</code></pre>`);
         continue;
@@ -113,8 +134,9 @@ const Md = (() => {
         i++;
         continue;
       }
-      const para = [];
-      while (i < lines.length && lines[i].trim() && !/^(\s*(```|~~~)|#{1,6}\s|\s*([-*+]|\d+[.)])\s|\s*>)/.test(lines[i])
+      const para = [line];   // 12/02 案 B: the first line is always the paragraph's (none of the blocks above took it)
+      i++;
+      while (i < lines.length && lines[i].trim() && !openFence(lines[i]) && !/^(#{1,6}\s|\s*([-*+]|\d+[.)])\s|\s*>)/.test(lines[i])
         && !(isTableRow(lines[i]) && i + 1 < lines.length && isRule(lines[i + 1]))) para.push(lines[i++]);
       out.push(`<p>${para.map(inline).join("<br>")}</p>`);
     }

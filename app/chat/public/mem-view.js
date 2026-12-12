@@ -8,6 +8,10 @@
 //   - the other apps that hold the most (commit on Windows, RAM on Linux) and how much more of the model would fit in RAM if one were closed
 // Nothing is closed from here; it only shows. Nothing is drawn on a relay the launcher did not start (the answer is 404) or when not logged in.
 // While the box is on the screen it asks every 5 s (once the sheet is closed it stops). Loaded after env-check.js. Uses h, tr, I18n from the page.
+// 12/02 Sync-Strata 0.2.0 (case B, fix 1; the manager 21:15, found in the owner's use): "stays on the SSD" is now what the engine really holds
+// in RAM (sync_mem.py reads the engine's log), with a second line when free RAM was short and the engine holds less than the launcher
+// planned; a new warning when a long prompt's lent slots read their experts from the SSD (prefill_ssd).  Overlaid on DeepSeekHarness's
+// file (public-overlay/OVERLAY.json keeps the sha256 it was made from).
 "use strict";
 
 const MemView = (() => {
@@ -41,13 +45,20 @@ const MemView = (() => {
   function alertBox(a) {
     const apps = a.apps || [];
     let text;
+    let sub = null;      // 12/02: a second line (the engine holds less than planned)
     if (a.key === "commit_cut") text = tr("The model's RAM was cut from {0} GiB to {1} GiB. Other apps use up the Windows memory limit (commit).", [gib(a.from_gib), gib(a.to_gib)]);
-    else if (a.key === "ssd_left") text = tr("{0} GiB of the model ({1}%) stays on the SSD. Chat can be slow.", [gib(a.gib), num(a.pct)]);
+    else if (a.key === "ssd_left") {
+      text = tr("{0} GiB of the model ({1}%) stays on the SSD. Chat can be slow.", [gib(a.gib), num(a.pct)]);
+      if (a.copy_gib != null && a.planned_copy_gib != null && a.planned_copy_gib - a.copy_gib >= 0.5)
+        sub = tr("Free RAM was short, so the engine holds {0} GiB of the model in RAM, not the {1} GiB planned.", [gib(a.copy_gib), gib(a.planned_copy_gib)]);
+    }
+    else if (a.key === "prefill_ssd") text = tr("Long prompts read {0} GiB of the model from the SSD. Reading them can be slow.", [gib(a.gib)]);
     else if (a.key === "commit_tight") text = tr("If you start now, about {0} GiB of the model will stay on the SSD. The Windows memory limit (commit) has {1} GiB left.", [gib(a.gib), gib(a.free_gib)]);
     else if (a.key === "ram_tight") text = tr("If you start now, about {0} GiB of the model will stay on the SSD. Free RAM is {1} GiB.", [gib(a.gib), gib(a.free_gib)]);
     else if (a.key === "vram_taken") text = tr("Other apps use {0} GiB of VRAM. Strata gets less.", [gib(a.gib)]);
     else return null;
     return h("div", { class: `mem-alert ${a.level === "bad" ? "bad" : "warn"}` }, h("div", { class: "mem-alert-text" }, text),
+      sub ? h("div", { class: "mem-alert-apps small" }, sub) : null,
       apps.length ? h("div", { class: "mem-alert-apps small" }, tr("Biggest: {0}", [list(apps, "gib")])) : null);
   }
 

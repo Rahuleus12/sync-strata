@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""メモリの見える化（11/17 係 W5．本人「友人の PC で，裏のアプリがメモリを食っているのが分かりにくかった」）．標準ライブラリだけ．管理者の権限は要らない．
+"""メモリの見える化（11/17 係 W5．作者の指摘：友人の PC で，裏のアプリがメモリを使っている事が分かりにくかった）．標準ライブラリだけ．管理者の権限は要らない．
 
   sync.py mem [--json]     いまのメモリの様子を 1〜2 秒で調べて出す（画面の「メモリ」の欄が中継（GET /m/sysmem）経由で読む）
 
@@ -15,14 +15,17 @@
   apps    [{name, n, ram_gib, commit_gib, vram_gib, gain_gib}]   ほかのアプリ（名前ごとにまとめる）．Windows はコミットの多い順，Linux は RAM の多い順
           gain_gib: 閉じて Sync-Strata を起こし直すと，専門家をあと何 GiB RAM に載せられるか（0.25 刻み．SSD に残っている分まで）
   gpu_apps [{name, vram_gib}]                  GPU のメモリを多く使っているアプリ（Windows は typeperf の GPU Process Memory，Linux は nvidia-smi）
-  last    直近の起動の記録（run\\last.json）の抜粋 {at, pack, budget_gib, budget_physical_gib, commit_limited, on_file_gib, on_file_pct, experts_gib, seats_gib, commit_free_gib}
+  last    直近の起動の記録（run\\last.json）の抜粋 {at, pack, budget_gib, budget_physical_gib, commit_limited, on_file_gib, on_file_pct, experts_gib, seats_gib, commit_free_gib,
+          copy_gib（12/02: 起動の道具が記録した，起動の時に RAM に置けた量）}
+  engine_ram  12/02 案 B: いま動いているエンジンの記録から読んだ RAM の様子（_engine_ram．動いていない・読めないときは null）
   now     いま起こすと（見積もり）{budget_gib, binding: "commit"|"ram", on_file_gib}   last の pack があるときだけ
-  alerts  [{key, level: "warn"|"bad", ...数, apps:[{name, gib}]}]   key: commit_cut（起動のとき枠をコミットで削った）／ssd_left（専門家が SSD に残る）／
+  alerts  [{key, level: "warn"|"bad", ...数, apps:[{name, gib}]}]   key: commit_cut（起動のとき枠をコミットで削った）／ssd_left（専門家が SSD に残る．
+          12/02 からエンジンが実際に RAM に置けた量で）／prefill_ssd（12/02: 長い頼みの読みで専門家を SSD から読む）／
           commit_tight（いま起こすとコミットで削られる見込み）／vram_taken（ほかのアプリが VRAM を 1 GiB 以上取っている）
 数字の出どころ: RAM・コミットは GlobalMemoryStatusEx，アプリごとは GetProcessMemoryInfo（WorkingSetSize＝RAM，PrivateUsage＝コミット）．
 読めないプロセス（保護されたもの）は一覧に出ず，others の「そのほか」に入る．
 """
-import csv, ctypes, io, json, os, subprocess, sys, threading, time
+import csv, ctypes, io, json, os, re, subprocess, sys, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -35,6 +38,28 @@ TOP_N = 8
 OWN_NAMES = ("strata", "strata-vision")   # 起動の道具が覚えていなくても，この名前はエンジン（別の SYNC_HOME から起こした物も）．その親の server.py（python）も自身に数える
 OWN_ROOTS = ("engine", "dsh", "proxy", "relay")
 PRIVWS = {}      # pid → プライベートな作業セット（bytes）．_win_procs が埋める．ファイルが元のページ（取り戻せる）＝ WorkingSetSize − これ（11/18 係 W10）
+# 12/02 案 B（修正対象 1．管理 21:15．本人の試用で見つけた）: ほかのアプリの VRAM の名前の一覧（vram_taken の apps・gpu_apps）から，閉じられない
+# システムの物を外す（sync_launch.VRAM_SYSTEM_PROCS と同じ集まり．試しで同じかを照らす）．dwm は Windows の共有の数え込みで 2.8〜3.1 GiB と出て，
+# 「ほかのアプリが VRAM を 1.3 GiB」と食い違って見えた
+VRAM_SYSTEM_PROCS = {"dwm", "csrss", "system", "explorer", "winlogon", "searchhost", "startmenuexperiencehost", "shellexperiencehost",
+                     "textinputhost", "applicationframehost", "lockapp", "searchapp", "widgets", "phoneexperiencehost"}
+# 12/02 案 B: SSD に残る専門家の警告（ssd_left）は，起動の前の見込み（last.json の on_file_*）ではなく，エンジンが実際に RAM に置けた量で出す
+# （起動の時に空き RAM が足りないとエンジンが枠を縮め，動いている間も空きが 1 GiB を切ると RAM の写しを手放す）．出すのは 3% を超えるか
+# 0.5 GiB 以上（3% は起動の道具の ON_FILE_OK_PCT と同じ．0.5 GiB は「いま起こすと」の警告と同じ）
+SSD_LEFT_PCT = 3.0
+SSD_LEFT_GIB = 0.5
+LEND_SSD_GIB = 0.5      # 長い頼みの読みで SSD から読む専門家（貸す席のうち RAM に置けなかった分）の警告（prefill_ssd）
+ENGINE_LOG_MAX = 4 * 1024 * 1024   # エンジンの記録は最後の 4 MiB まで（stop_reason.MAX_READ と同じ．メモリの欄は 5 秒ごとに聞く）
+# エンジンの記録の行（12/02 の 0.2.0 のエンジンの形．試しの家（0.2.0 のリハーサル）の記録で照らした）
+_E_START = b"engine started: "      # serve がエンジンを起こした行（serve が途中で起こし直したら，その最後から後ろだけを見る）
+_E_RES = re.compile(r"resident RAM mode: ([\d.]+) GiB of experts in RAM")
+_E_BUDGET = re.compile(r"FileExpertSource: RAM budget ([\d.]+) GiB")
+_E_PLAN = re.compile(r"prefill plan inputs: ([\d.]+) GiB experts, ([\d.]+) GiB in the GPU caches, ([\d.]+) GiB RAM copy "
+                     r"\((\d+) lend slots kept\), file tier ([\d.]+) GiB")
+_E_ELASTIC = re.compile(r"strata ql ram elastic: (\d{2}:\d{2}:\d{2}) [^\n]*?the copy holds (?:[\d.]+ -> )?([\d.]+) GiB")   # 12/09: \d{2}（同じ意味．配布物の検査がドライブの道のりと読まない形）
+_E_LEND = re.compile(r"(?:the prompt path's lend region: (\d+) of its (\d+) slots|(\d+) of the prompt path's (\d+) lendable slots) "
+                     r"keep their experts in RAM")
+_E_BORROW = re.compile(r"the prompt path borrows (\d+) CUDA\d+ cache slots \(([\d.]+) GiB\)")
 
 
 # ---------------------------------------------------------------- Windows の調べ
@@ -148,11 +173,19 @@ def _win_nt_procs():
         return {}
 
 
-def _win_gpu_by_pid(box):
-    """typeperf の GPU Process Memory（専用 VRAM の使用量）．pid → bytes．約 1.5 秒かかるので別のスレッドで"""
+def _win_gpu_by_pid(box, luid=None):
+    """typeperf の GPU Process Memory（専用 VRAM の使用量）．pid → bytes．約 1.5 秒かかるので別のスレッドで．
+    11/22 p-multi-gpu-ui: luid（"luid_0x…_0x…"）を渡すと，その GPU の分だけ数え，その GPU の使用量（GPU Adapter Memory）を box["adapter"] に入れる．
+    渡さないときは前と同じ（全部の GPU の分を足す．NVIDIA の PC の数字は変わらない）．
+    11/22 レビュー C1: luid を渡したとき（Radeon）は，まず PDH の英語の名前（PdhAddEnglishCounterW．表示言語に依らない）で読み，
+    読めなければ typeperf に落ちる．luid を渡さない NVIDIA の道は前と同じ typeperf のまま"""
+    if luid and _pdh_gpu_by_pid(box, luid):
+        return
     try:
-        p = subprocess.run(["typeperf", r"\GPU Process Memory(*)\Dedicated Usage", "-sc", "1"], capture_output=True, timeout=6,
-                           creationflags=0x08000000)
+        cmd = ["typeperf", r"\GPU Process Memory(*)\Dedicated Usage"]
+        if luid:
+            cmd.append(rf"\GPU Adapter Memory({luid}_phys_0)\Dedicated Usage")
+        p = subprocess.run(cmd + ["-sc", "1"], capture_output=True, timeout=6, creationflags=0x08000000)
         rows = list(csv.reader(io.StringIO(p.stdout.decode("utf-8", "replace"))))
         rows = [r for r in rows if r]
         if len(rows) < 2:
@@ -160,6 +193,14 @@ def _win_gpu_by_pid(box):
         head, vals = rows[0], rows[1]
         res = {}
         for name, v in zip(head[1:], vals[1:]):
+            if luid and "GPU Adapter Memory" in name:
+                try:
+                    box["adapter"] = float(v)
+                except ValueError:
+                    pass
+                continue
+            if luid and luid.lower() not in name.lower():
+                continue
             i = name.find("pid_")
             if i < 0:
                 continue
@@ -172,6 +213,74 @@ def _win_gpu_by_pid(box):
         box["gpu"] = res
     except Exception:
         pass
+
+
+def _pdh_gpu_by_pid(box, luid):
+    """11/22 レビュー C1: _win_gpu_by_pid の luid の道を PDH で（ctypes．プロセスを起こさない）．英語のカウンター名を PdhAddEnglishCounterW で
+    渡すので，日本語・英語以外の Windows でも同じ名前で読める．box["gpu"]（その luid の pid → bytes）と box["adapter"] を入れて True．
+    読めなければ box に触らず False（呼ぶ側が typeperf に落ちる）"""
+    if not IS_WIN:
+        return False
+    from ctypes import wintypes
+
+    class FMT(ctypes.Structure):          # PDH_FMT_COUNTERVALUE（union は 8 バイトそろえ）
+        _fields_ = [("CStatus", wintypes.DWORD), ("largeValue", ctypes.c_longlong)]
+
+    class ITEM(ctypes.Structure):         # PDH_FMT_COUNTERVALUE_ITEM_W
+        _fields_ = [("szName", ctypes.c_wchar_p), ("FmtValue", FMT)]
+
+    PDH_FMT_LARGE = 0x00000400
+    try:
+        pdh = ctypes.WinDLL("pdh")
+        for fn in ("PdhOpenQueryW", "PdhAddEnglishCounterW", "PdhCollectQueryData", "PdhGetFormattedCounterArrayW",
+                   "PdhGetFormattedCounterValue", "PdhCloseQuery"):
+            getattr(pdh, fn).restype = ctypes.c_long
+        pdh.PdhOpenQueryW.argtypes = [ctypes.c_wchar_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_void_p)]
+        pdh.PdhAddEnglishCounterW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_void_p)]
+        pdh.PdhCollectQueryData.argtypes = [ctypes.c_void_p]
+        pdh.PdhGetFormattedCounterArrayW.argtypes = [ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
+                                                     ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
+        pdh.PdhGetFormattedCounterValue.argtypes = [ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(FMT)]
+        pdh.PdhCloseQuery.argtypes = [ctypes.c_void_p]
+        q = ctypes.c_void_p()
+        if pdh.PdhOpenQueryW(None, 0, ctypes.byref(q)) != 0:
+            return False
+        try:
+            cp, ca = ctypes.c_void_p(), ctypes.c_void_p()
+            if pdh.PdhAddEnglishCounterW(q, r"\GPU Process Memory(*)\Dedicated Usage", 0, ctypes.byref(cp)) != 0:
+                return False
+            if pdh.PdhAddEnglishCounterW(q, rf"\GPU Adapter Memory({luid}_phys_0)\Dedicated Usage", 0, ctypes.byref(ca)) != 0:
+                return False
+            if pdh.PdhCollectQueryData(q) != 0:
+                return False
+            v = FMT()
+            if pdh.PdhGetFormattedCounterValue(ca, PDH_FMT_LARGE, None, ctypes.byref(v)) != 0 or v.CStatus not in (0, 1):
+                return False
+            size, count = wintypes.DWORD(0), wintypes.DWORD(0)
+            pdh.PdhGetFormattedCounterArrayW(cp, PDH_FMT_LARGE, ctypes.byref(size), ctypes.byref(count), None)   # 大きさを聞く（PDH_MORE_DATA）
+            res = {}
+            if size.value:
+                buf = (ctypes.c_byte * size.value)()
+                if pdh.PdhGetFormattedCounterArrayW(cp, PDH_FMT_LARGE, ctypes.byref(size), ctypes.byref(count), buf) != 0:
+                    return False
+                lo = luid.lower()
+                for it in ctypes.cast(buf, ctypes.POINTER(ITEM * count.value)).contents:
+                    name = (it.szName or "").lower()
+                    i = name.find("pid_")
+                    if lo not in name or i < 0 or it.FmtValue.CStatus not in (0, 1):
+                        continue
+                    try:
+                        pid = int(name[i + 4:name.find("_", i + 4)])
+                    except ValueError:
+                        continue
+                    res[pid] = res.get(pid, 0.0) + float(it.FmtValue.largeValue)
+            box["adapter"] = float(v.largeValue)
+            box["gpu"] = res
+            return True
+        finally:
+            pdh.PdhCloseQuery(q)
+    except Exception:
+        return False
 
 
 # ---------------------------------------------------------------- Linux の調べ
@@ -221,6 +330,133 @@ def _vram():
         return {"name": v[0], "total_gib": float(v[1]) / 1024, "used_gib": float(v[2]) / 1024, "free_gib": float(v[3]) / 1024}
     except (ValueError, IndexError):
         return None
+
+
+def _dxgi_adapters():
+    """11/22 p-multi-gpu-ui: DXGI の表示アダプター [{name, vendor, dedicated, luid}]（Windows だけ．ソフトウェアのアダプターは除く．読めなければ []）．
+    luid は typeperf の GPU の数え（GPU Process Memory・GPU Adapter Memory）のインスタンス名の形（"luid_0x%08X_0x%08X"）"""
+    if not IS_WIN:
+        return []
+    from ctypes import wintypes
+
+    class GUID(ctypes.Structure):
+        _fields_ = [("Data1", ctypes.c_ulong), ("Data2", ctypes.c_ushort), ("Data3", ctypes.c_ushort), ("Data4", ctypes.c_ubyte * 8)]
+
+    class LUID(ctypes.Structure):
+        _fields_ = [("LowPart", wintypes.DWORD), ("HighPart", wintypes.LONG)]
+
+    class DESC1(ctypes.Structure):      # DXGI_ADAPTER_DESC1
+        _fields_ = [("Description", ctypes.c_wchar * 128), ("VendorId", ctypes.c_uint), ("DeviceId", ctypes.c_uint), ("SubSysId", ctypes.c_uint),
+                    ("Revision", ctypes.c_uint), ("DedicatedVideoMemory", ctypes.c_size_t), ("DedicatedSystemMemory", ctypes.c_size_t),
+                    ("SharedSystemMemory", ctypes.c_size_t), ("AdapterLuid", LUID), ("Flags", ctypes.c_uint)]
+
+    def vcall(obj, idx, restype, *argtypes):     # COM の表の idx 番目（IUnknown: 2 = Release）
+        vt = ctypes.cast(obj, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+        return ctypes.WINFUNCTYPE(restype, ctypes.c_void_p, *argtypes)(vt[idx])
+
+    out = []
+    try:
+        iid = GUID(0x770AAE78, 0xF26F, 0x4DBA, (ctypes.c_ubyte * 8)(0xA8, 0x29, 0x25, 0x3C, 0x83, 0xD1, 0xB3, 0x87))   # IDXGIFactory1
+        fac = ctypes.c_void_p()
+        if ctypes.WinDLL("dxgi").CreateDXGIFactory1(ctypes.byref(iid), ctypes.byref(fac)) != 0 or not fac:
+            return []
+        try:
+            for i in range(16):
+                ad = ctypes.c_void_p()
+                # IDXGIFactory1::EnumAdapters1 = 12（IUnknown 3・IDXGIObject 4・IDXGIFactory 5 の後）
+                if vcall(fac, 12, ctypes.c_long, ctypes.c_uint, ctypes.POINTER(ctypes.c_void_p))(fac, i, ctypes.byref(ad)) != 0 or not ad:
+                    break
+                try:
+                    d = DESC1()
+                    # IDXGIAdapter1::GetDesc1 = 10（IUnknown 3・IDXGIObject 4・IDXGIAdapter 3 の後）．Flags の 2 = DXGI_ADAPTER_FLAG_SOFTWARE
+                    if vcall(ad, 10, ctypes.c_long, ctypes.POINTER(DESC1))(ad, ctypes.byref(d)) == 0 and not (d.Flags & 2):
+                        # 11/24 0.1.5 (a): shared＝SharedSystemMemory（VidMm が決めた GPU から読める固定の上限．wintune.pin_cap_win が使う）
+                        out.append({"name": d.Description, "vendor": d.VendorId, "dedicated": int(d.DedicatedVideoMemory),
+                                    "shared": int(d.SharedSystemMemory),
+                                    "luid": "luid_0x%08X_0x%08X" % (d.AdapterLuid.HighPart & 0xFFFFFFFF, d.AdapterLuid.LowPart)})
+                finally:
+                    vcall(ad, 2, ctypes.c_ulong)(ad)
+        finally:
+            vcall(fac, 2, ctypes.c_ulong)(fac)
+    except Exception:
+        return out
+    return out
+
+
+def _amd_luid(g):
+    """起動が選んだ Radeon（g＝sync_env.check の gpu）の DXGI の luid．名前が同じ AMD のアダプター（無ければ専用 VRAM の最も大きい AMD）．無ければ None"""
+    ads = [a for a in _dxgi_adapters() if a["vendor"] == 0x1002]
+    if not ads:
+        return None
+    nm = (g.get("name") or "").strip().lower()
+    same = [a for a in ads if a["name"].strip().lower() == nm]
+    if len(same) > 1:      # 11/22 レビュー L9: 同じ型が 2 枚以上は，HIP の番号と DXGI の並びの対応が分からないので読まない（棒は出さず，P2 は何もしない）
+        return None
+    return max(same or ads, key=lambda a: a["dedicated"])["luid"]
+
+
+def radeon_vram_now(g):
+    """11/22 0.1.5 候補（P2．rdna3-7800xt-issue7.md 6.3）: 起動が選んだ Radeon（g＝sync_env.check の gpu）の VRAM の今の使用量と，
+    その Radeon の VRAM を使っているアプリ（Windows だけ．DXGI の luid＋typeperf の GPU Adapter Memory・GPU Process Memory）．
+    {"total_gib", "used_gib", "apps": [{"name", "gib"}]}．読めなければ None（起動の道具は止めずに今までどおり起こす）"""
+    if not IS_WIN:
+        return None
+    luid = _amd_luid(g)
+    if not luid:
+        return None
+    box = {}
+    _win_gpu_by_pid(box, luid)
+    total = float(g.get("vram_gib") or 0)
+    if box.get("adapter") is None or total <= 0:
+        return None
+    names = {pid: nm for pid, nm, _w, _p in _win_procs()}
+    agg = {}
+    for pid, b in (box.get("gpu") or {}).items():
+        nm = names.get(pid, f"pid {pid}")
+        nm = nm[:-4] if nm.lower().endswith(".exe") else nm
+        agg[nm] = agg.get(nm, 0.0) + b / G
+    apps = [{"name": k, "gib": round(v, 2)} for k, v in sorted(agg.items(), key=lambda kv: -kv[1]) if v >= 0.1][:5]
+    return {"total_gib": total, "used_gib": round(box["adapter"] / G, 2), "apps": apps}
+
+
+def _lin_amd_vram():
+    """Linux の Radeon（amdgpu）の VRAM {total_gib, used_gib}．専用 VRAM の最も大きいカード．読めなければ None"""
+    best = None
+    try:
+        base = "/sys/class/drm"
+        for c in os.listdir(base):
+            dev = os.path.join(base, c, "device")
+            if not c.startswith("card") or "-" in c:
+                continue
+            try:
+                if open(os.path.join(dev, "vendor")).read().strip().lower() != "0x1002":
+                    continue
+                tot = int(open(os.path.join(dev, "mem_info_vram_total")).read())
+                used = int(open(os.path.join(dev, "mem_info_vram_used")).read())
+            except (OSError, ValueError):
+                continue
+            if best is None or tot > best[0]:
+                best = (tot, used)
+    except OSError:
+        return None
+    return None if best is None else {"total_gib": best[0] / G, "used_gib": best[1] / G}
+
+
+def _vram_amd(g, adapter_used):
+    """11/22 p-multi-gpu-ui: 起動が Radeon を選んだ PC の VRAM の棒．名前と総量は起動と同じ値（sync_env のレジストリの大きさ），
+    使用量は Windows では typeperf の GPU Adapter Memory（その Radeon の luid），Linux では amdgpu の mem_info_vram_used．
+    使用量が読めなければ None（前の Radeon だけの PC と同じく棒を出さない．画面用の NVIDIA の数字は出さない）"""
+    if IS_WIN:
+        total = float(g.get("vram_gib") or 0)
+        if adapter_used is None or total <= 0:
+            return None
+        used = adapter_used / G
+    else:
+        v = _lin_amd_vram()
+        if not v:
+            return None
+        total, used = v["total_gib"], v["used_gib"]
+    return {"name": g.get("name"), "total_gib": total, "used_gib": used, "free_gib": max(0.0, total - used)}
 
 
 def _lin_gpu_by_pid():
@@ -286,18 +522,137 @@ def _last():
         return None
     lim = pk.get("limits") or {}
     return {"at": d.get("at"), "pack": pk.get("name"), "budget_gib": pk.get("budget"), "budget_physical_gib": pk.get("budget_physical"),
-            "commit_limited": bool(pk.get("commit_limited")), "on_file_gib": pk.get("on_file_gib"), "on_file_pct": pk.get("on_file_pct"),
-            "experts_gib": pk.get("experts_gib"), "seats_gib": pk.get("seats_gib"), "commit_free_gib": lim.get("commit_free_gib")}
+            # 12/12（(b) 案 1．エンジン 1）: 表示の「SSD に残る量」と席は，起動の道具が学んだ席で出した値（無ければ前のまま）．枠の計算（_budget）は seats_gib のまま
+            "commit_limited": bool(pk.get("commit_limited")),
+            "on_file_gib": pk.get("on_file_seen_gib", pk.get("on_file_gib")), "on_file_pct": pk.get("on_file_seen_pct", pk.get("on_file_pct")),
+            "experts_gib": pk.get("experts_gib"), "seats_gib": pk.get("seats_gib"), "seats_seen_gib": pk.get("seats_seen_gib", pk.get("seats_gib")),
+            "commit_free_gib": lim.get("commit_free_gib"),
+            # 11/27（budget-lend-region-plan-1127.md の A・B）: 起動の道具が使った RAM の余白・枠を専門家の全部まで広げたか・貸す席のうち RAM に置けた数
+            "ram_margin_gib": pk.get("ram_margin_gib"), "budget_all": bool(pk.get("budget_all")), "lend": d.get("lend"),
+            # 12/02 案 B: 起動の道具が記録した，起動の時にエンジンが RAM に置けた量（ram_peak の copy_gib．エンジンの記録が読めない時の代わり）
+            "copy_gib": (d.get("ram_peak") or {}).get("copy_gib")}
 
 
-def _budget(avail, cfree, experts, seats):
-    """起動の道具の見積もり（wintune.preflight・sync_launch と同じ式）．戻り値 (枠 GiB, 効いているもの)"""
-    phys = max(0.0, avail - wintune.ENGINE_RAM_GIB_WIN - wintune.SAFETY_GIB)
+def _engine_ram():
+    """12/02 案 B（修正対象 1）: いま動いているエンジンが RAM に置いている専門家の量（エンジンの記録から．読めなければ None）．
+    読むのは起動の道具の最後の起動（run/cfg/started.json の log・log_offset．stop_reason・中継の lastStop と同じ）から後ろの最後の
+    ENGINE_LOG_MAX で，serve が途中でエンジンを起こし直していれば，その最後の「engine started:」の行から後ろ．
+      copy_gib        いま RAM に置いている量（RAM の伸び縮み（ql ram elastic）の最後の「the copy holds」．無ければ起動の時の量）
+      copy_start_gib  起動の時の量（resident RAM mode）
+      budget_gib      エンジンが決めた RAM の枠（RAM budget．空き RAM が足りないと起動の道具が頼んだ枠より小さい）
+      experts_gib・gpu_gib・plan_copy_gib・file_gib  起動の時の内訳（prefill plan inputs．file_gib＝GPU にも RAM にも無く SSD から読む分）
+      lend            貸す席のうち RAM に置けた数と置けなかった量（sync_launch.engine_report と同じ形）
+      elastic_at      最後に伸び縮みした時刻（無ければ None）"""
+    try:
+        import sync_home as H
+        st = json.load(open(H.path("run", "cfg", "started.json"), encoding="utf-8"))
+        log, off = st.get("log"), int(st.get("log_offset") or 0)
+        size = os.path.getsize(log)
+        if off > size:          # 記録が作り直された（小さくなった）: 頭から
+            off = 0
+        start = max(off, size - ENGINE_LOG_MAX)
+        with open(log, "rb") as f:
+            f.seek(start)
+            raw = f.read(size - start)
+    except Exception:
+        return None
+    k = raw.rfind(_E_START)
+    if k >= 0:
+        raw = raw[raw.rfind(b"\n", 0, k) + 1:]
+    text = raw.decode("utf-8", "replace")
+
+    def last_of(rx):
+        m = None
+        for m in rx.finditer(text):
+            pass
+        return m
+    r = {}
+    m = last_of(_E_RES)
+    if m:
+        r["copy_start_gib"] = float(m.group(1))
+    m = last_of(_E_BUDGET)
+    if m:
+        r["budget_gib"] = float(m.group(1))
+    m = last_of(_E_PLAN)
+    if m:
+        r.update(experts_gib=float(m.group(1)), gpu_gib=float(m.group(2)), plan_copy_gib=float(m.group(3)), file_gib=float(m.group(5)))
+    m = last_of(_E_ELASTIC)
+    r["copy_gib"] = float(m.group(2)) if m else r.get("copy_start_gib")
+    r["elastic_at"] = m.group(1) if m else None
+    m = last_of(_E_LEND)
+    if m:
+        kept, slots = (int(m.group(1)), int(m.group(2))) if m.group(1) is not None else (int(m.group(3)), int(m.group(4)))
+        lend = {"slots": slots, "kept": kept, "on_ssd_pct": round(100.0 * (slots - kept) / slots, 1) if slots else 0.0}
+        mb = last_of(_E_BORROW)
+        if mb and int(mb.group(1)) > 0:
+            lend["gib"] = float(mb.group(2))
+            lend["unkept_gib"] = round(lend["gib"] * (slots - kept) / slots, 2) if slots else 0.0
+        r["lend"] = lend
+    return r if (r.get("copy_gib") is not None or r.get("lend") or r.get("file_gib") is not None) else None
+
+
+def _on_file_now(last, er):
+    """12/02 案 B: いま SSD に残っている専門家 {gib, pct, src, copy_gib}（last が無ければ None）．src の順:
+      engine  エンジンの起動の時の内訳（file tier）＋その後の伸び縮みで RAM から手放した分（エンジン自身の数え）
+      copy    起動の道具の数え（専門家 − 席の見込み − いま RAM に置いている量．内訳の行が読めない時）
+      plan    起動の前の見込み（last.json の on_file_*．前と同じ．エンジンの記録も起動の記録も読めない時）"""
+    if not last:
+        return None
+    ex = last.get("experts_gib")
+    er = er or {}
+    cp = er.get("copy_gib")
+    if er.get("file_gib") is not None:
+        start = er.get("copy_start_gib") if er.get("copy_start_gib") is not None else er.get("plan_copy_gib")
+        gib = er["file_gib"] + (max(0.0, start - cp) if (start is not None and cp is not None) else 0.0)
+        tot, src = er.get("experts_gib") or ex, "engine"
+    else:
+        if cp is None:
+            cp = last.get("copy_gib")
+        if cp is None or not ex:
+            if last.get("on_file_gib") is None:
+                return None
+            return {"gib": last["on_file_gib"], "pct": last.get("on_file_pct") or 0.0, "src": "plan", "copy_gib": None}
+        gib = max(0.0, float(ex) - float(last.get("seats_seen_gib") or last.get("seats_gib") or 0.0) - float(cp))   # 12/12（(b) 案 1）
+        tot, src = ex, "copy"
+    return {"gib": round(gib, 2), "pct": round(100.0 * gib / tot, 1) if tot else 0.0, "src": src, "copy_gib": cp}
+
+
+def _budget(avail, cfree, experts, seats, radeon_win=None, margin=None, all_experts=False):
+    """起動の道具の見積もり（wintune.preflight・sync_launch と同じ式）．戻り値 (枠 GiB, 効いているもの)．
+    11/22 レビュー L6: radeon_win＝(GPU の名前, RAM の総量)（Windows の Radeon のときだけ）を渡すと，sync_launch の S2（席の見込みで
+    頭打ちにしない）と P1（固定の上限．前の起動で下げた上限があればそちら．上限の少し上なら上限まで下げる）を同じ式で当てる．
+    そのとき効いているものは "pin" になりうる．NVIDIA は None で，式も値も前と同じ"""
+    # 11/27 B: 起動の道具が使った余白（前の起動の読み込みの山から．last.json）．無ければ決め打ちの余白
+    phys = max(0.0, avail - (float(margin) if margin is not None else wintune.ENGINE_RAM_GIB_WIN + wintune.SAFETY_GIB))
     com = None if cfree is None else max(0.0, cfree - wintune.ENGINE_COMMIT_GIB - wintune.COMMIT_HEADROOM_GIB)
-    room = max(0.0, (experts or 1e9) - (seats or 0.0))
-    b = min(room, phys, com if com is not None else 1e9)
-    binding = "commit" if com is not None and com < min(room, phys) else "ram"
-    return int(b * 4) / 4.0, binding
+    room = raw_room = max(0.0, (experts or 1e9) - (seats or 0.0))
+    # 11/27（GitHub Issue #11．sync_launch.choose と同じ式．wintune.SEAT_MISS_FRAC の説明）: 全部 VRAM に載る見込みでも，席の見込み違いの分の枠
+    miss = wintune.SEAT_MISS_FRAC * float(seats or 0.0)
+    if experts and room < miss:
+        room = min(miss, float(experts))
+    if all_experts and experts and not radeon_win:   # 11/27 A（SYNC_BUDGET_ALL=1 で起こしたとき）: 枠は専門家の全部まで
+        room = max(room, float(experts))
+    if not (radeon_win and experts):
+        b = min(room, phys, com if com is not None else 1e9)
+        binding = "commit" if com is not None and com < min(room, phys) else "ram"
+        return max(wintune.MIN_BUDGET_GIB, int(b * 4) / 4.0), binding
+    import sync_launch as L       # Windows の Radeon のときだけ読む（NVIDIA の道は読み込みも増えない）
+    name, ram = radeon_win
+    cap = L.hip_pin_cap(ram, name)
+    learned = L.hip_pin_learned(name, ram)
+    if learned:
+        cap = min(cap, learned)
+    s2 = min(experts, phys, cap, raw_room + L.S2_EXTRA_GIB)   # （choose と同じく見込み違いの下限の前の量から）
+    want = max(min(room, phys), s2)
+    if all_experts:      # 11/27 A: Windows の Radeon は固定の上限まで（choose と同じ）
+        want = max(want, min(float(experts), phys, cap))
+    pin_bound = s2 >= min(room, phys) and cap <= min(experts, phys, raw_room + L.S2_EXTRA_GIB)   # S2 の上げ幅を固定の上限が決めている
+    b = min(want, com if com is not None else 1e9)
+    binding = "commit" if com is not None and com < want else ("pin" if pin_bound else "ram")
+    b = int(b * 4) / 4.0
+    if cap < b <= cap + L.HIP_PIN_WIN["gray_gib"]:
+        b, binding = int(cap * 4) / 4.0, "pin"
+    return max(wintune.MIN_BUDGET_GIB, b), binding   # 11/27 Issue #11: 0 は渡さない
 
 
 def r2(x, n=2):
@@ -308,11 +663,24 @@ def probe():
     t0 = time.time()
     box = {}
     gt = None
-    if IS_WIN:
-        gt = threading.Thread(target=_win_gpu_by_pid, args=(box,), daemon=True)
+    # 11/22 p-multi-gpu-ui: 起動が Radeon を選ぶ PC（画面用の NVIDIA があっても）は，VRAM の棒もアプリごとの VRAM もその Radeon の分で．
+    # NVIDIA だけの PC は amd が None で，前と同じ道（nvidia-smi の最初の GPU・全部の GPU の分）
+    amd, luid = None, None
+    try:
+        import sync_home as H
+        amd = H.engine_gpu_if_amd()
+    except Exception:
+        amd = None
+    if amd and IS_WIN:
+        luid = _amd_luid(amd)
+    if IS_WIN and (not amd or luid):
+        gt = threading.Thread(target=_win_gpu_by_pid, args=(box, luid), daemon=True)
         gt.start()
     vr = {}
-    vt = threading.Thread(target=lambda: vr.update(v=_vram(), lin=(_lin_gpu_by_pid() if not IS_WIN else {})), daemon=True)
+    if amd:
+        vt = threading.Thread(target=lambda: vr.update(lin={}), daemon=True)   # Linux の nvidia-smi のアプリは画面用の NVIDIA の物なので数えない
+    else:
+        vt = threading.Thread(target=lambda: vr.update(v=_vram(), lin=(_lin_gpu_by_pid() if not IS_WIN else {})), daemon=True)
     vt.start()
     m = _win_mem() if IS_WIN else _lin_mem()
     procs = _win_procs() if IS_WIN else _lin_procs()
@@ -322,7 +690,7 @@ def probe():
         gt.join(6)
     gpu_pid = box.get("gpu") or vr.get("lin") or {}
     have_gpu_pid = bool(gpu_pid)
-    vram = vr.get("v")
+    vram = _vram_amd(amd, box.get("adapter")) if amd else vr.get("v")
 
     ram_used = m["ram_total"] - m["ram_avail"]
     commit = None
@@ -370,12 +738,15 @@ def probe():
     cfree_eff = (m["commit_free"] + (mine_com if running else 0.0)) if IS_WIN else None
     now = None
     if last and experts:
-        b, binding = _budget(avail_eff, cfree_eff, experts, seats)
-        now = {"budget_gib": b, "binding": binding, "on_file_gib": r2(max(0.0, experts - (seats or 0.0) - b))}
+        rw = ((amd or {}).get("name"), m["ram_total"]) if (amd and IS_WIN) else None   # 11/22 レビュー L6: Windows の Radeon だけ
+        b, binding = _budget(avail_eff, cfree_eff, experts, seats, rw, last.get("ram_margin_gib"), last.get("budget_all"))
+        _ss = (last or {}).get("seats_seen_gib")   # 12/12（(b) 案 1）: 表示の SSD の量は学んだ席で（枠 b は seats の計算のまま）
+        now = {"budget_gib": b, "binding": binding, "on_file_gib": r2(max(0.0, experts - ((seats if _ss is None else _ss) or 0.0) - b))}
     for a in top:      # 閉じたら専門家をあと何 GiB 載せられるか
         a["gain_gib"] = 0.0
         if last and experts:
-            b1, _ = _budget(avail_eff + a["ram_gib"], None if cfree_eff is None else cfree_eff + a["commit_gib"], experts, seats)
+            b1, _ = _budget(avail_eff + a["ram_gib"], None if cfree_eff is None else cfree_eff + a["commit_gib"], experts, seats, rw,
+                            last.get("ram_margin_gib"), last.get("budget_all"))
             a["gain_gib"] = max(0.0, b1 - now["budget_gib"])
 
     alerts = []
@@ -384,11 +755,25 @@ def probe():
         alerts.append({"key": "commit_cut", "level": "bad", "from_gib": last["budget_physical_gib"], "to_gib": last["budget_gib"],
                        "commit_free_gib": last.get("commit_free_gib"), "at": last.get("at"),
                        "apps": named(sorted(apps.values(), key=lambda a: -a["commit_gib"]), "commit_gib")})
-    if running and last and (last.get("on_file_pct") or 0) > 3.0:
-        alerts.append({"key": "ssd_left", "level": "warn", "gib": last["on_file_gib"], "pct": last["on_file_pct"], "at": last.get("at"),
-                       "apps": named(sorted(apps.values(), key=(lambda a: -a["commit_gib"]) if IS_WIN and last.get("commit_limited") else (lambda a: -a["ram_gib"])),
-                                     "commit_gib" if IS_WIN and last.get("commit_limited") else "ram_gib")})
-    if now and now["on_file_gib"] >= 0.5 and not running:      # 止まっているとき: いま起こすと削られる見込み
+    # 12/02 案 B（修正対象 1）: SSD に残る量は，エンジンが実際に RAM に置いている量から（前は起動の前の見込みだけを見て，エンジンが空きの不足で
+    # 枠を 17.20 GiB に縮め 2.8 GiB（11.6%）が SSD に残ったのに，見込みの 0.26 GiB（1.1%）で警告が出なかった）
+    er = _engine_ram() if running else None
+    onf = _on_file_now(last, er) if (running and last) else None
+    if onf and (onf["pct"] > SSD_LEFT_PCT or onf["gib"] >= SSD_LEFT_GIB):
+        cut = IS_WIN and last.get("commit_limited")
+        alerts.append({"key": "ssd_left", "level": "warn", "gib": onf["gib"], "pct": onf["pct"], "at": last.get("at"), "src": onf["src"],
+                       "planned_gib": last.get("on_file_gib"), "planned_pct": last.get("on_file_pct"),
+                       "copy_gib": r2(onf["copy_gib"]), "planned_copy_gib": last.get("budget_gib"),
+                       "apps": named(sorted(apps.values(), key=(lambda a: -a["commit_gib"]) if cut else (lambda a: -a["ram_gib"])),
+                                     "commit_gib" if cut else "ram_gib")})
+    # 12/02 案 B: 長い頼みを読むとき（prefill）に貸す席の専門家が RAM に入らず SSD から読む分（エンジンの記録の lend．無ければ起動の記録）
+    lend = ((er or {}).get("lend") or (last or {}).get("lend")) if running else None
+    if lend and float(lend.get("unkept_gib") or 0) >= LEND_SSD_GIB:
+        alerts.append({"key": "prefill_ssd", "level": "warn", "gib": r2(float(lend["unkept_gib"])), "pct": lend.get("on_ssd_pct"),
+                       "slots": lend.get("slots"), "kept": lend.get("kept"), "at": (last or {}).get("at"),
+                       "apps": named(sorted(apps.values(), key=lambda a: -a["ram_gib"]), "ram_gib")})
+    # 止まっているとき: いま起こすと削られる見込み．11/22 レビュー L6: 固定の上限で決まる（"pin"）ときは出さない（アプリを閉じても枠は増えない）
+    if now and now["on_file_gib"] >= 0.5 and not running and now["binding"] != "pin":
         alerts.append({"key": "commit_tight" if now["binding"] == "commit" else "ram_tight", "level": "warn", "gib": now["on_file_gib"], "budget_gib": now["budget_gib"],
                        "free_gib": r2(cfree_eff if now["binding"] == "commit" else avail_eff),
                        "apps": named(sorted(apps.values(), key=(lambda a: -a["commit_gib"]) if now["binding"] == "commit" else (lambda a: -a["ram_gib"])),
@@ -396,10 +781,12 @@ def probe():
     others_vram = None
     if vram and have_gpu_pid:
         others_vram = max(0.0, vram["used_gib"] - mine_vram)
+    # 12/02 案 B: 名前の一覧からは閉じられないシステムの物（dwm など）を外す．数（others_vram＝使用中 − 自身）はそのまま
+    user_apps = [a for a in apps.values() if a["name"].lower() not in VRAM_SYSTEM_PROCS]
     if others_vram is not None and others_vram >= 1.0:
         alerts.append({"key": "vram_taken", "level": "bad" if others_vram >= 2.0 else "warn", "gib": r2(others_vram),
-                       "apps": named(sorted(list(apps.values()), key=lambda a: -a["vram_gib"]), "vram_gib")})
-    gpu_apps = [{"name": a["name"], "vram_gib": r2(a["vram_gib"])} for a in sorted(apps.values(), key=lambda a: -a["vram_gib"]) if a["vram_gib"] >= 0.1][:5]
+                       "apps": named(sorted(user_apps, key=lambda a: -a["vram_gib"]), "vram_gib")})
+    gpu_apps = [{"name": a["name"], "vram_gib": r2(a["vram_gib"])} for a in sorted(user_apps, key=lambda a: -a["vram_gib"]) if a["vram_gib"] >= 0.1][:5]
 
     def round_app(a):
         return {k: (r2(v) if isinstance(v, float) else v) for k, v in a.items()}
@@ -414,7 +801,7 @@ def probe():
                  "parts": [round_app(x) for x in sorted(mine_parts.values(), key=lambda x: -x["ram_gib"])]},
         "others": {"ram_gib": r2(max(0.0, ram_used - mine_ram)), "commit_gib": r2(max(0.0, commit["used_gib"] - mine_com)) if commit else None,
                    "vram_gib": r2(others_vram)},
-        "apps": [round_app(a) for a in top], "gpu_apps": gpu_apps, "last": last, "now": now, "alerts": alerts,
+        "apps": [round_app(a) for a in top], "gpu_apps": gpu_apps, "last": last, "engine_ram": er, "now": now, "alerts": alerts,
     }
 
 

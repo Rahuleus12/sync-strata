@@ -15,7 +15,7 @@
         baseURL: http://127.0.0.1:8081/v1
         streamIdleTimeoutMs: 10800000
         models:
-          # 2026-11-16 本人の実機チェック「R4・R7・R10 の 3 択」: R10＝省かない（会話の中継が strata-r10 を tail_skip 0 に読み替える）．
+          # 2026-11-16 作者の実機チェックで R4・R7・R10 の 3 択に決めた: R10＝省かない（会話の中継が strata-r10 を tail_skip 0 に読み替える）．
           - id: strata-r10
             name: Qwen3.8 Flash-Next (Sync-Strata, R10・Tail-Skip オフ)
             contextWindow: 262144

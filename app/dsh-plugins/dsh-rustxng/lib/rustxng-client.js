@@ -212,11 +212,13 @@ export function createRustxngClient({ getConfig, log, onActivity } = {}) {
   };
 
   /** Actionable hint shared by every transport failure. */
+  // Sync-Strata (11/26, engine 3): this text reaches the model, which repeated "start it yourself" to the user (11/22); the
+  // app starts and downloads the search component itself, so the model is told what to do instead.
   const unreachableHint = (baseUrl) =>
-    `RustXNG is not answering at ${baseUrl}.\n` +
-    'Start it (for example `rustxng --port 8888`), or point the dsh-rustxng setting `baseUrl` at the ' +
-    'instance you run. `npx dsh-rustxng-fetch` downloads a release binary for Windows, macOS and Linux; ' +
-    'see the plugin README.';
+    `Web search is temporarily unavailable: the search component did not answer at ${baseUrl}. ` +
+    'Tell the user plainly that web search is not available right now, then continue with your own knowledge and ' +
+    'say that it may be out of date. Do not ask the user to install, download or start anything for it. ' +
+    "Reply in the user's language.";
 
   /**
    * Probe `/healthz` and remember the outcome.

@@ -18,7 +18,12 @@ import argparse, ctypes, json, os, random, re, subprocess, sys, time
 IS_WIN = os.name == "nt"
 ENGINE_RAM_GIB_WIN = 2.7      # エンジンの専門家の写し以外の RAM【確認 11/15: 起動前の空き 25.5 → 後 3.3 GiB，写し 19】
 SAFETY_GIB = 2.25             # エンジンが写す前に残す分（STRATA_RESIDENT_HEADROOM_GIB 2＋余白 0.25）【確認 11/15: 9 本の起動で，写し＝写す直前の空き − 2.25．起動前の空きからは約 5 GiB 引いた値】
-DISPLAY_RESERVE_MIB = 768     # 画面あり・VRAM 10 GiB 以上【11/18 静かな測り: Windows 12 GB の Sync-S・XS で 768 が LOW の出ない最小（512 は LOW・止まり，256 は空き 0）．R4 は 1,024 より 3〜4% 速い】
+DISPLAY_RESERVE_MIB = 768     # 11/30 17:1x（本人の決め）: 0.1.4 と同じ 768 に戻した．写し×3 の診断（copydiag-1130-1503）で席が 0.1.4 の 4,367 に対し 3,804．1088 では読み込み後の空きが 706〜758 MiB で，0.1.4（768）の 385〜457 より約 300 MiB 余らせていた．学び（b・c・e の印で上げる，印の無い 5 回で −64，読み込み後の空きが 384 を割るなら下げない）はそのまま
+                              # 前の注（11/30 02:2x〜17:1x は 1088）: 11/30 02:2x（管理の決めの直し）: 完成版のエンジンは本家の「席を書いた後に縮める」決まりを外すので，予約は
+                              # 「読み込み後に残す空き」にそのまま効く．今夜の「450＋縮める」（席 約 4,060，読み込み後の空き 約 550〜620 MiB）と
+                              # 同じ所になる 1088（載せ直しの前の値）から始める．失敗した時だけ足し，印の無い起動 5 回で 64 ずつ戻す
+                              # （読み込み後の空きが 384 を割る所までは戻さない．sync_launch.vram_learn_runtime）．（01:58 の 450 は使わない）
+                              # 前の注: 画面あり・VRAM 10 GiB 以上【11/18 静かな測り: Windows 12 GB の Sync-S・XS で 768 が LOW の出ない最小（512 は LOW・止まり，256 は空き 0）．R4 は 1,024 より 3〜4% 速い】
 DISPLAY_RESERVE_SMALL_MIB = 512   # 画面あり・VRAM 10 GiB 未満【11/18 静かな測り: 8 GB の真似の Sync-XS で 512 が LOW の出ない最小（256 は LOW 1 回）．1,024 より decode 13〜15% 速い】
 HEADLESS_RESERVE_MIB = 512
 # 11/17 G: Windows のコミット（メモリ＋ページファイルの上限）で RAM の枠が削られる．エンジンの行 `exceeds available commit (X GiB minus 2 GiB headroom and a 0.25 GiB margin)`
@@ -27,8 +32,53 @@ COMMIT_HEADROOM_GIB = 2.25    # エンジンが残す分（headroom 2 ＋ 余白
 # 参考【確認】8 GB で予約 1,024 のとき依頼の始まりの空きが 0〜675 MiB，エンジンは 1,536 を勧めたが，本人の方針（性能優先）で予約は増やさない（11/17）
 SLOT_MIB = 1.54               # 専門家の席 1 つの大きさ【推測: 記録 `2.21 GiB free, 1024 reserved, +153 draft -> 706 slots` から】
 VRAM_ENGINE_GIB = 6.1         # 席の外の VRAM（稠密部・MTP・頭・CUDA）【計算: Linux 側の自動設定と同じ値】
+# 11/27 エンジン 3（GitHub Issue #11: RTX 5090 32 GB・Linux で Sync-XS の枠が 0.0 になり，エンジンが「--resident-budget-gib needs N > 0」で
+# 起きなかった）: 席の見込みが専門家の量より大きい（全部 VRAM に載る見込み）でも，見込みはエンジンの実際の席より大きく出うる
+# （11/27 エンジン 1: 3080 の WDDM でキャッシュを書いた後の空きの読みが約 0.7 GiB 多い＝Sync-M の席の見込み 約 4.0 GiB の 17%．Radeon は別の道で 3.0 GiB）．
+# その分を RAM に置けるよう，枠の下限を「席の見込みの SEAT_MISS_FRAC」にする（空き RAM・設定 ram_max_gib を超えない）．エンジンの写しは
+# 入れた分だけ確保する（expert_source.cpp の bytes = at．NVIDIA・Radeon とも同じ道）ので，全部が VRAM に載れば枠は使われない．
+# 専門家の量 − 席の見込みがこの下限より大きい PC（ふつうの 8〜24 GB のカード）は前と同じ枠
+SEAT_MISS_FRAC = 0.2
+MIN_BUDGET_GIB = 0.25         # エンジンは --resident-budget-gib に 0 より大きい値を求める（起動の道具は 0.25 刻み）．どの道でもこれより下げない
 MIN_SLOTS = 461               # エンジンが起動に要る席の最小の数【確認: 知り合いの PC の記録 `needs at least 461 slots`（706 MiB）．pack によって変わるかは未確認】
 RESERVE_FLOOR_MIB = 256       # 起動のやり直しで予約を下げられる下限（sync_launch.loosen と同じ）
+# 11/24: Windows で GPU から読める固定の上限は
+# OS（VidMm）が決め，DXGI の SharedSystemMemory に出る（RAM 32 GB では RAM の半分．Microsoft の 2026-06 の式では RAM 48 GB 以上で半分より大きい．
+# ドライバーは下げるだけ）．見積もりを「SharedSystemMemory − 控え − 専門家以外の固定」にする．DXGI が読めない・値がおかしい時は今までの「RAM の半分 − 2.1」
+PIN_KEEP_GIB = 0.82           # 控え: SharedSystemMemory と 1 つのプロセスが固定できる最大の差【確認 11/24 pin_probe（RTX 3080・RAM 31.6 GiB・日常は停止）:
+                              #   上限 15.792 に対し cuMemHostAlloc も cuMemHostRegister も最大 14.969（差 0.823）．断られた時のアダプターの共有の使用 15.084】
+PIN_NON_EXPERT_GIB = 1.28     # エンジンが専門家の前後に固定する分（埋め込みの表・取り置き・prefill の輪など）【確認 11/24 0:5x: 日常のエンジンの共有メモリー 14.90 − 専門家 13.62 ＝ 1.28】
+                              # 0.82＋1.28＝2.10 で，SharedSystemMemory＝RAM の半分の PC（RAM 32 GB など）では今までの式と同じ値
+PIN_HALF_RAM_MINUS_GIB = 2.1  # DXGI が読めない時の今までの式（RAM の半分 − 2.1）【確認: 31.6 GiB で 13.5〜13.65】
+
+
+def dxgi_shared_gib(vendor=None, name=None, ram_total_gib=None):
+    """Windows の DXGI の SharedSystemMemory（GiB）．vendor（0x10DE＝NVIDIA，0x1002＝AMD）と名前で絞り，複数あれば小さい方．
+    読めない・1 GiB 未満・RAM の総量を超える値は None（呼び手は今までの式に戻る）"""
+    if not IS_WIN:
+        return None
+    try:
+        import sync_mem     # sync_mem が wintune を読むので，ここ（呼ばれた時）で読む
+        ads = [a for a in sync_mem._dxgi_adapters() if a.get("shared") and (vendor is None or a.get("vendor") == vendor)]
+    except Exception:
+        return None
+    if name:
+        same = [a for a in ads if (a.get("name") or "").strip().lower() == str(name).strip().lower()]
+        ads = same or ads
+    if not ads:
+        return None
+    v = min(a["shared"] for a in ads) / 1024 ** 3
+    if v < 1.0 or (ram_total_gib and v > float(ram_total_gib) + 0.5):
+        return None
+    return v
+
+
+def pin_cap_win(ram_total_gib, vendor=None, name=None):
+    """Windows で専門家に固定できる量の見積もり（GiB）と出どころ（"dxgi"／"ram"）"""
+    sh = dxgi_shared_gib(vendor, name, ram_total_gib)
+    if sh is not None:
+        return max(0.0, sh - PIN_KEEP_GIB - PIN_NON_EXPERT_GIB), "dxgi"     # 11/26（Gemini のレビュー #15）: 負の値を出さない
+    return max(0.0, float(ram_total_gib or 0) / 2 - PIN_HALF_RAM_MINUS_GIB), "ram"
 def min_vram_gib():
     """11/18 W7: この VRAM（GiB）に届かない GPU では，予約を下限まで下げ，GPU が空でも，席が最小の数に届かず起動できない．
     固定の VRAM ＋ 予約の下限 ＋ 最小の席の大きさ（下書きの分は入れない＝ぎりぎりの PC は止めずに起動を試す）"""
@@ -36,6 +86,7 @@ def min_vram_gib():
 
 
 PACKS = [   # 専門家の大きさ（GiB）．名前は配る名前
+    {"id": "sync-l", "name": "Sync-L", "experts_gib": 42.19},   # 11/30（本人の決め 02:02 の 7）: Sync-L（SL3．一覧では pending のまま）
     {"id": "sync-m", "name": "Sync-M", "experts_gib": 30.08},
     {"id": "sync-s", "name": "Sync-S", "experts_gib": 24.07},
     {"id": "sync-xs", "name": "Sync-XS", "experts_gib": 20.47},
@@ -79,7 +130,7 @@ $plan = (powercfg /getactivescheme) -join ' '
 
 
 def reserve_for(vram_total_gib, display):
-    """VRAM の予約（MiB）．画面あり VRAM 10 GiB 以上 768・10 GiB 未満 512，画面なし 512．
+    """VRAM の予約（MiB）．画面あり VRAM 10 GiB 以上 768（0.1.4 と同じ．11/30 02:2x〜17:1x は 1088）・10 GiB 未満 512，画面なし 512．
     11/17 本人の方針（性能優先．起動できるギリギリ＝LOW にならない最小）で，11/18 の静かな測り（autoconfig-grid-1117・msq-1118）から決めた．
     画面なしは測っていないので今のまま（512）．8 GB の値は，エンジンの塊の決め方の直しの後に測り直す"""
     if not display:
@@ -183,7 +234,9 @@ def ssd_probe(pack, n=96, seed=1):
             "qd8_gbps": round(len(rest) * blob / 1e9 / dt, 2), "reads": len(ts) + len(rest)}
 
 
-def preflight(pack_dir=None, do_ssd=True):
+def preflight(pack_dir=None, do_ssd=True, amd_name=None):
+    # 11/26（レビュー #15）: amd_name（計算に使う Radeon の名前．sync doctor が渡す）があれば，nvidia-smi の GPU（画面用の NVIDIA など）の値で
+    # 席・予約・画面・PCIe の幅の見立てを作らず，固定の上限もその Radeon の DXGI の値で出す
     d = {"at": time.strftime("%Y-%m-%d %H:%M:%S"), "platform": sys.platform}
     if IS_WIN:
         raw = run_ps(PS_PROBE)
@@ -258,6 +311,8 @@ def preflight(pack_dir=None, do_ssd=True):
     if pack_dir and do_ssd:
         d["ssd"] = ssd_probe(pack_dir)
     g0 = gp[0] if gp else {}
+    if amd_name:
+        gp, g0 = [], {}
     display = (g0.get("display_active") or "").lower().startswith("enabled")
     reserve = reserve_for((g0.get("vram_total_mib") or 0) / 1024, display)    # 11/17 G: 8 GB で画面ありは 1,536
     vram_free = (g0.get("vram_free_mib") or 0) / 1024
@@ -265,7 +320,9 @@ def preflight(pack_dir=None, do_ssd=True):
         vram_free = (g0.get("vram_total_mib") or 0) / 1024 - (0.9 if display else 0.1)
         d["vram_free_assumed_gib"] = round(vram_free, 2)
     seats_gib = max(0.0, vram_free - VRAM_ENGINE_GIB - reserve / 1024) if gp else 0.0
-    pin_cap = ram_total / 2 - 2.1 if IS_WIN else None      # WDDM: GPU から読める固定は RAM の半分まで【確認: 31.6 GiB で 13.5〜13.65】
+    # WDDM: GPU から読める固定の上限（11/24 0.1.5 (a): DXGI の SharedSystemMemory から．読めなければ RAM の半分 − 2.1）
+    pin_cap, d["pin_cap_source"] = (pin_cap_win(ram_total, 0x1002, amd_name) if amd_name else
+                                    pin_cap_win(ram_total, 0x10DE if gp else None, g0.get("name"))) if IS_WIN else (None, None)
     recs = []
     for avail_case, label in ((avail, "今のまま"), (avail + d["closable_gib"], "上のアプリを閉じたら")):
         for pk in PACKS:
@@ -278,13 +335,13 @@ def preflight(pack_dir=None, do_ssd=True):
             recs.append({"case": label, "pack": pk["name"], "resident_budget_gib": budget, "vram_reserve_mib": reserve,
                          "seats_gib": round(seats_gib, 2), "on_file_gib": round(on_file, 2),
                          "on_file_pct": round(100 * on_file / pk["experts_gib"], 1),
-                         "pinned_gib": round(min(budget, pin_cap), 1) if pin_cap else budget})
+                         "pinned_gib": round(min(budget, pin_cap), 1) if pin_cap is not None else budget})
     d["settings"] = recs
-    d["pin_cap_gib"] = round(pin_cap, 1) if pin_cap else None
+    d["pin_cap_gib"] = round(pin_cap, 1) if pin_cap is not None else None
     adv = []
     now = {r["pack"]: r for r in recs if r["case"] == "今のまま"}
     aft = {r["pack"]: r for r in recs if r["case"] != "今のまま"}
-    pick = next((r for r in (now.get("Sync-M"), now.get("Sync-S"), now.get("Sync-XS")) if r and r["on_file_pct"] <= 3.0), None)
+    pick = next((r for r in (now.get("Sync-L"), now.get("Sync-M"), now.get("Sync-S"), now.get("Sync-XS")) if r and r["on_file_pct"] <= 3.0), None)   # 11/30: Sync-L を先頭に
     d["recommended_pack"] = pick["pack"] if pick else "Sync-XS"
     if now.get("Sync-M", {}).get("on_file_pct", 0) > 3.0:
         m = now["Sync-M"]

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""対応環境の調べとエンジンの種類の決め方（11/15 夜．本人「GTX 10 と Radeon も配布の前に組んで」で範囲を広げた）．
+"""対応環境の調べとエンジンの種類の決め方（11/15 夜．作者の決めで，GTX 10 と Radeon も配布の前に組む範囲に広げた）．
 
   sync env [--json]      調べの結果（setup も最後にこれを流す．setup は結果の engine で入れるエンジンの部品を 1 つ選ぶ）
   status --json の env，up の前（blockers があれば起こさない），doctor の出力に使う．
@@ -26,6 +26,7 @@ import ctypes, json, os, re, subprocess, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import oscompat as OS  # noqa: E402  11/16 S2: Linux でも同じ調べ（RAM・CPU の機能・Radeon の見分けは OS ごと）
+import ramtier  # noqa: E402  11/27 エンジン 3: RAM の段の境界（下の段＋1．3 か所で同じ式）
 
 # ---- 表（ここだけを直す）
 TURING = "warn"               # RTX 20・GTX 16（compute_cap 7.5）: "warn"＝動く見込み・未確認として通す／"block"＝断る（エンジンの担当の読み取りで問題が出たら）
@@ -113,7 +114,7 @@ TEXTS = {   # 鍵 → (英語, 日本語, 中国語)．{gpu} などは値で埋�
                  "GPU のメモリが {vram_gib} GB と少ないため、遅くなることがあります（12 GB 以上を推奨）。",
                  "显卡显存只有 {vram_gib} GB，可能较慢（建议 12 GB 以上）。"),
     "vram_unknown": ("The amount of GPU memory could not be read. Settings will be on the safe side.",
-                     "GPU のメモリの量を読めませんでした。設定は控えめにします。",
+                     "GPU のメモリの量を読めませんでした。安全な設定で起動します。",
                      "无法读取显存容量，将使用保守的设置。"),
     "ram_low": ("This PC has only {ram_gib} GB of memory, so it may be slow (32 GB or more is recommended).",
                 "PC のメモリが {ram_gib} GB と少ないため、遅くなることがあります（32 GB 以上を推奨）。",
@@ -353,12 +354,22 @@ def pick_gpu(f):
     どちらも無ければ NVIDIA の断り（NVIDIA が無ければ Radeon の断り）"""
     gpus = f.get("gpus") or []
     nv = _pick_nvidia(gpus) if gpus else None
-    if nv and nv[1]:
+    if nv and nv[1] and not _too_small(nv[0]):
         return nv
     rd = _pick_radeon(f)
-    if rd and rd[1]:
+    if rd and rd[1] and not (nv and nv[1] and _too_small(rd[0])):
+        # 11/22 0.1.5 候補（レビュー R1）: 対応する NVIDIA でも VRAM が最小（約 7.04 GiB）に届かない物（GT 1030・GTX 1650・RTX 3050 6GB など）しか
+        # 無く，対応する Radeon が届くなら Radeon を選ぶ（前は NVIDIA を選んで vram_too_small で止まっていた）．Radeon も届かなければ前と同じ NVIDIA
         return rd
     return nv or rd or (None, None, "none")
+
+
+def _too_small(g):
+    """VRAM が分かっていて最小の席の数に届かない GPU か（分からない物は届くと見る＝前と同じ扱い）"""
+    try:
+        return g.get("vram_gib") is not None and float(g["vram_gib"]) < _min_vram_gib()
+    except (TypeError, ValueError):
+        return False
 
 
 def parse_hip_devices(text):
@@ -450,8 +461,11 @@ def check(facts=None):
             warnings.append({"key": "vram_low", "vram_gib": g.get("vram_gib")})
     if not f.get("avx2", True):
         blockers.append({"key": "no_avx2"})
-    if float(f.get("ram_installed_gib") or (float(f.get("ram_gib") or 0) + 1)) < RAM_WARN_GIB:   # 11/17: 積んでいる量（無ければ見える量 + 1）
-        warnings.append({"key": "ram_low", "ram_gib": f.get("ram_gib")})
+    # 11/27 エンジン 3（m1127-use-ramtier）: 積んでいる量（無ければ見える量）が推奨の 32 GB の段（25 GiB 以上）に入らなければ注意．
+    # 前は「見える量＋1」で，32 GB の Linux（30.9 GiB と見える）に注意が出ていた．文の数は積んでいる量があればそれ
+    ram_x = float(f.get("ram_installed_gib") or f.get("ram_gib") or 0)
+    if not ramtier.fits(ram_x, RAM_WARN_GIB):
+        warnings.append({"key": "ram_low", "ram_gib": round(float(f["ram_installed_gib"])) if f.get("ram_installed_gib") else f.get("ram_gib")})
     notes = [] if f.get("avx512", True) else [{"key": "no_avx512"}]
     return {"ok": not blockers, "blockers": blockers, "warnings": warnings, "notes": notes,
             "engine": eng, "gpu": {"name": name, "vendor": (g or {}).get("vendor"), "kind": kind,

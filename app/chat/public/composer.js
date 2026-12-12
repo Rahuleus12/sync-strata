@@ -10,16 +10,26 @@ const allowedProviders = () => (typeof DSH_CONFIG !== "undefined" && DSH_CONFIG.
 // 11/10: 名前は「Qwen3.8 Flash-Next Sync-M R7」（本人）．Sync-M か Sync-S かは，動いている Strata の名乗り（/m/strata の model，
 // 例 qwen3.8-flash-next-sync-m）から．止まっているときは最後に見たほう（はじめは Sync-M）．
 // 11/14: the family name and the first pack's name come from config.js
+// 12/04 エンジン 3（Melc．管理の決め 17:27 の B の 4・C・D）: 動いているモデルは，中継が一覧の行の match で見分けた行（/m/strata の
+// model_row）から作る．名前は行の name，題の家族名は行の base_name（Melc-L は「Qwen4-35B-A3B Melc-L R7」．base_name の無い行＝Sync は
+// 前のまま config.js の家族名）．config.js（DeepSeekHarness）は変えない．前は名乗りの「sync-<名前>」だけを見ていたので，Melc-L（名乗りは
+// melc-l）では前の Sync か「Sync-M」が出ていた．止まっている時は，このページで最後に見た物，無ければ最後の起動の行（last_row），
+// それも無ければ前と同じ config.js の既定．行の無い中継（前の版）では前と同じ見分け
 const modelFamily = () => (typeof DSH_CONFIG !== "undefined" && typeof DSH_CONFIG.modelFamily === "string" ? DSH_CONFIG.modelFamily : "");
 let lastPack = null;
+let lastFamily = null;   // 12/04: the shown pack's own family (its row's base_name); null = config.js's
 function packLabel() {
   const st = Store.S.strata;
-  const m = st && st.online && typeof st.model === "string" ? /sync-([a-z]+)$/i.exec(st.model) : null;
-  if (m) lastPack = `Sync-${m[1].toUpperCase()}`;
+  const row = st && st.online ? st.model_row : null;
+  const m = !row && st && st.online && typeof st.model === "string" ? /sync-([a-z]+)$/i.exec(st.model) : null;
+  if (row && row.name) { lastPack = row.name; lastFamily = row.base_name || null; }
+  else if (m) { lastPack = `Sync-${m[1].toUpperCase()}`; lastFamily = null; }
+  if (!lastPack && st && st.last_row && st.last_row.name) { lastPack = st.last_row.name; lastFamily = st.last_row.base_name || null; }
   if (!lastPack) lastPack = (typeof DSH_CONFIG !== "undefined" && Object.values(DSH_CONFIG.strataPresets || {})[0]) || "Sync-M";
   return lastPack;
 }
-const withFamily = (rest) => [modelFamily(), rest].filter(Boolean).join(" ");
+// the family of the pack packLabel() last gave (fullModelName calls packLabel() first, in its argument)
+const withFamily = (rest) => [lastFamily || modelFamily(), rest].filter(Boolean).join(" ");
 // 11/15 本人: 選べる tail skip は R4・R7・R10．R10 は「省かない」（エンジンへは 0．会話の中継が strata-r10 → 0 に読み替える）
 const rLabel = (r) => (Number(r) === 10 ? tr("R10 (Tail-Skip off)") : `R${r}`);
 const SHOWN_R = [4, 7, 10];
@@ -36,12 +46,77 @@ const Spec = {
     } catch { /* an older relay: no mark */ }
     return Spec.v;
   },
-  reason() {
+  // 12/08 engine 3 (the person's rule of 12/06): the R recommended for this PC for model m.  A model with a shape (Melc) takes
+  // recommended_r_melc (R10 / R7 / R4 from RAM and VRAM); the rest (Sync) recommended_r as before.  An older relay without
+  // recommended_r_melc: recommended_r for every model.  m: a catalog row (shape), or nothing (= Sync's rule)
+  rec(m) {
     const v = Spec.v;
-    return v ? tr("{2} is recommended for this PC.", [I18n.num(v.vram_gib || 0), I18n.num(v.ram_gib || 0), rLabel(v.recommended_r)]) : "";
+    if (!v) return null;
+    return m && m.shape && v.recommended_r_melc != null ? v.recommended_r_melc : v.recommended_r;
+  },
+  reason(m) {
+    const v = Spec.v;
+    return v ? tr("{2} is recommended for this PC.", [I18n.num(v.vram_gib || 0), I18n.num(v.ram_gib || 0), rLabel(Spec.rec(m))]) : "";
   },
 };
+// 12/08 engine 3: the row of the pack shown (running, else the last start's) - its shape picks the recommended R in the model menu
+const shownPackRow = () => {
+  const st = Store.S.strata;
+  return (st && st.online && st.model_row) || (st && st.last_row) || null;
+};
 const recTag = () => h("span", { class: "mini model-tag rec" }, tr("Recommended for this PC"));
+
+// 12/09 engine 3 (fix 2; the owner's rule 16:24: the effort a new session starts with is the one chosen in the last session).  The effort
+// chosen last - in the model sheet or the effort sheet, on the new-session screen or in a chat - is kept in the launcher's setting
+// new_session_effort (settings.json: it lasts, it is the same on the PC and a phone, and the launcher warms Strata with the same effort:
+// fix 3, sync_launch.head_warm_body) and in this browser (Prefs "new-effort", for a relay or launcher without that setting).
+// Nothing kept yet: config.js's effort (low).  The setting is read once per page (GET /m/settings) and written only when it changes.
+const NewEffort = {
+  v: null,          // the setting's value (null: not read yet, "auto", or not there)
+  p: null,          // the one read of GET /m/settings
+  picked: false,    // chosen on this page: a read that answers later does not undo it
+  get() { return NewEffort.v || (typeof Prefs !== "undefined" ? Prefs.get("new-effort") : null) || null; },
+  load() {
+    if (!NewEffort.p) {
+      NewEffort.p = fetch("/m/settings", { cache: "no-store", credentials: "same-origin" })
+        .then((r) => r.json())
+        .then((b) => {
+          const s = b && b.settings && b.settings.new_session_effort;
+          if (!NewEffort.picked && typeof s === "string" && s && s !== "auto") NewEffort.v = s;
+        })
+        .catch(() => { /* an older relay or launcher: this browser's memory */ });
+    }
+    return NewEffort.p;
+  },
+  remember(eff) {
+    if (!eff || typeof eff !== "string") return;
+    NewEffort.picked = true;
+    if (typeof Prefs !== "undefined") Prefs.set("new-effort", eff);
+    if (NewEffort.v === eff) return;     // kept already (picking only an R keeps the effort)
+    NewEffort.v = eff;
+    fetch("/m/settings", { method: "POST", headers: { "x-dsh-mobile": "1", "content-type": "application/json" }, credentials: "same-origin",
+      cache: "no-store", body: JSON.stringify({ new_session_effort: eff }) }).catch(() => { /* kept in this browser */ });
+  },
+};
+
+// 12/09 engine 3 (fix 2; the owner's rule 16:24): what a new session starts with.  The R: the one recommended for this PC for the model
+// running now, or the one started last (shownPackRow: the row by which the model sheet marks "Recommended for this PC").  Not known
+// (/m/spec not answered, an older relay) or not in dsh's list: the model as before 12/09 (config.js's newSessionModel when dsh lists it,
+// else dsh's default).  The effort: the one chosen last (NewEffort), else config.js's (low), whichever that model has (none of them:
+// no effort, dsh's default for the model).  A model dsh does not list (dsh's own default) is used as it is.
+function newSessionSelection() {
+  const cfg = (typeof DSH_CONFIG !== "undefined" && DSH_CONFIG.newSessionModel) || null;
+  const base = cfg && Store.modelInfo(cfg) ? cfg : Store.selection(null);   // before 12/09: always this
+  const rec = Spec.rec(shownPackRow());
+  const recSel = rec != null && SHOWN_R.includes(Number(rec)) ? { provider: (cfg && cfg.provider) || "strata", model: `strata-r${Number(rec)}` } : null;
+  const pick = recSel && Store.modelInfo(recSel) ? recSel : base;
+  if (!pick) return null;
+  const m = Store.modelInfo(pick);
+  if (!m) return pick;
+  const effs = ((m.reasoning && m.reasoning.efforts) || []).map((e) => e.id);
+  const eff = [NewEffort.get(), cfg && cfg.reasoningEffort, "low"].find((e) => e && effs.includes(e)) || null;
+  return { provider: pick.provider, model: pick.model, ...(eff ? { reasoningEffort: eff } : {}) };
+}
 
 function modelLabel(sel) {
   if (!sel) return tr("Model");
@@ -52,13 +127,15 @@ function modelLabel(sel) {
   // 11/10: strata-r4 .. strata-r7（tail skip の順位を会話ごとに）は括弧の中の「R4・速さ優先」などを残す（削ると 4 つが同じ名前になる）
   const rm = /^strata-r(\d+)$/.exec(sel.model || "");
   // 入力欄では Sync-M・Sync-S を書かない（エフォートが隠れるので，本人）．モデルを選ぶ画面はフルの名前
-  const name = rm ? withFamily(rLabel(rm[1])) : full.replace(/\s*\(.*\)\s*$/, "") + (vis ? tr(" (images)") : "");
+  // 12/02 Sync-Strata 0.2.0（案 B の 4．本人の頼み．管理 22:06）: 入力欄は家族名（Qwen3.8 Flash-Next）をやめて「Sync-S R4 · 低」の形にする
+  // （pack の名前＋順位．家族名より短いのでエフォートは隠れない）．モデルを選ぶ画面はフルの名前のまま（fullModelName）
+  const name = rm ? `${packLabel()} ${rLabel(rm[1])}` : full.replace(/\s*\(.*\)\s*$/, "") + (vis ? tr(" (images)") : "");
   const effId = sel.reasoningEffort || (m && m.reasoning && m.reasoning.defaultEffort);
   const eff = m && m.reasoning && m.reasoning.efforts.find((e) => e.id === effId);
   return eff ? `${name} · ${effortName(eff)}` : name;   // 11/10: エフォートは「低」のように（エフォートの画面とそろえる，本人）
 }
 
-// --- 11/14: スラッシュ命令（本人「/compact などをスマホの入力欄からも」）---
+// --- 11/14: スラッシュ命令（作者の決め：/compact などをスマホの入力欄からも使えるようにする）---
 // dsh の命令（dsh-commands．/compact・/permission など）は commands/list で会話ごとに一覧を取り，commands/execute で
 // モデルに送らずに実行する．一覧は少しの間だけ持つ（会話を開いたときと「/」を打ち始めたときに取り直す）
 const CMD_TTL = 60 * 1000;
@@ -329,11 +406,22 @@ function Composer(opts) {
   btn.addEventListener("click", act);
   plus.addEventListener("click", () => Attach.openSheetFor(addAtts));
   if (sid) commandList(sid, true).catch(() => {}); // 11/14: 会話を開いたときに一覧を取っておく
+  // 12/02（案 B の 4）: 札に pack の名前が出るので，動いている Strata の pack が替わったら（Sync-S → Sync-L）読み込み直さずに書き直す．
+  // 書き直すのは名前が変わった時だけ（中継の答えは 1〜3 秒ごと）．札がページから外れたら聞くのをやめる
+  let packShown = packLabel();
+  let attached = false;
+  const offPack = Store.on((topic) => {
+    if (topic !== "strata") return;
+    if (chip.isConnected) attached = true;
+    else if (attached) { offPack(); return; }
+    const p = packLabel();
+    if (p !== packShown) { packShown = p; refresh(); }
+  });
   refresh();
   return { el: box, refresh, restore, focus: () => ta.focus(), textarea: ta };
 }
 
-// --- 11/15: 送った発言をすぐ見せる（本人「送信ボタンを押してから送信されるまでにラグがある感じがする」）---
+// --- 11/15: 送った発言をすぐ見せる（作者の指摘：送信ボタンを押してから送られるまでに遅れを感じる）---
 // 押した瞬間に入力欄を空にし，発言を「仮の吹き出し」として会話のいちばん下に出す．本物（session/follow の user/message）が
 // 届いたら仮を外して本物に入れ替える．エージェントが動いていて「次に送る」の帯に入ったら，仮を外して帯に任せる．
 // 送れなかったら仮を外し，本文と添付を入力欄へ戻す（view-chat.js・view-list.js）．
@@ -432,23 +520,25 @@ function openModelSheet(current, onSelect) {
   const shown = all.filter((x) => SHOWN_R.includes(rankOf(x.m)))
     .sort((a, b) => (rankOf(b.m) ?? -1) - (rankOf(a.m) ?? -1));
   const tags = new Map(); // r -> the place for the "recommended" mark (filled when /m/spec answers)
-  const reasonEl = h("div", { class: "msel-foot muted" }, Spec.reason());
+  const packRow = shownPackRow();   // 12/08: Melc's own recommended R when the pack shown is Melc
+  const reasonEl = h("div", { class: "msel-foot muted" }, Spec.reason(packRow));
   if (!Spec.v) Spec.load().then((v) => {
     if (!v) return;
-    for (const [r, el] of tags) el.replaceChildren(...(v.recommended_r === r ? [recTag()] : []));
-    reasonEl.textContent = Spec.reason();
+    for (const [r, el] of tags) el.replaceChildren(...(Spec.rec(packRow) === r ? [recTag()] : []));
+    reasonEl.textContent = Spec.reason(packRow);
   });
   const pickModel = (x) => {
     const effs = (x.m.reasoning && x.m.reasoning.efforts) || [];
     const eff = curEff && effs.some((e) => e.id === curEff) ? curEff : null;
     close();
+    NewEffort.remember(eff);   // 12/09 (fix 2): the effort of the session now, for the next new session
     onSelect({ provider: x.g.id, model: x.m.id, ...(eff ? { reasoningEffort: eff } : {}) });
   };
   const item = (x) => {
     const r = rankOf(x.m);
     const title = fullModelName(r);
     const note = MODEL_NOTES()[x.m.id] || "";
-    const tag = h("span", { class: "model-tags" }, Spec.v && Spec.v.recommended_r === r ? recTag() : null);
+    const tag = h("span", { class: "model-tags" }, Spec.v && Spec.rec(packRow) === r ? recTag() : null);
     tags.set(r, tag);
     return h("button", { class: `msel-item${isCur(x) ? " current" : ""}`, type: "button", onclick: () => pickModel(x) },
       h("div", { class: "msel-text" }, h("div", { class: "msel-name" }, title, tag), h("div", { class: "msel-note" }, note)),
@@ -484,7 +574,7 @@ function openEffortSheet(current, m, curEff, onSelect) {
     h("div", { class: "msel-group" }, efforts.map((e) => {
       const on = e.id === curEff;
       return h("button", { class: `msel-item${on ? " current" : ""}`, type: "button",
-        onclick: () => { s.close(); onSelect({ provider: current.provider, model: current.model, reasoningEffort: e.id }); } },
+        onclick: () => { s.close(); NewEffort.remember(e.id); onSelect({ provider: current.provider, model: current.model, reasoningEffort: e.id }); } },   // 12/09 (fix 2)
       h("div", { class: "msel-text" }, h("div", { class: "msel-name" }, effortName(e))),
       on ? h("span", { class: "msel-check", html: ICONS.check }) : null);
     }))]);

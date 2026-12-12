@@ -51,9 +51,17 @@ button:disabled { opacity: 0.45; cursor: default; }
 .pill.ok .dot { background: var(--ok); animation: none; }
 @keyframes pulse { 50% { opacity: 0.3; } }
 @keyframes rise-in { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
-.steps { list-style: none; margin: 16px 0 0; padding: 12px 14px; background: var(--bg); border: 1px solid var(--line); border-radius: 14px; font-size: 12.5px; line-height: 1.7; max-height: 220px; overflow-y: auto; }
-.steps li { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 0.2.0（11/27 本人の頼み ⑧）: 起動の進捗バー．幅は transform（scaleX）だけで動かす（boot.js）．減らす動きの設定では下の決まりで動かさない */
+.bar { margin-top: 14px; height: 6px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--line); overflow: hidden; }
+.bar-fill { height: 100%; width: 100%; background: var(--accent); transform-origin: left center; transform: scaleX(0); will-change: transform; }
+.bar.ok .bar-fill { background: var(--ok); }
+.bar.bad .bar-fill { background: var(--bad); }
+.steps { list-style: none; margin: 14px 0 0; padding: 12px 14px; background: var(--bg); border: 1px solid var(--line); border-radius: 14px; font-size: 12.5px; line-height: 1.7; max-height: 220px; overflow-y: auto; overflow-x: hidden; }
+/* 0.2.0（11/27 本人）: 長い行は枠の中で折り返す（切らない．長い道のり・数字の並びも途中で折る）．折り返した 2 行目からは 1 字下げる */
+.steps li { color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; word-break: normal; padding-left: 1em; text-indent: -1em; }
+.steps li + li { margin-top: 2px; }
 .steps li:last-child { color: var(--text); }
+.steps li.warn { color: var(--warn); }   /* 0.2.0 ②: 頭が「！」の注意の行 */
 .error { margin-top: 14px; padding: 10px 13px; border-radius: 13px; background: rgba(201, 74, 66, 0.14); color: #e8867f; font-size: 12.5px; line-height: 1.6; white-space: pre-wrap; word-break: break-all; user-select: text; -webkit-user-select: text; }
 .btn { padding: 9px 16px; border-radius: 999px; font-weight: 600; font-size: 13.5px; transition: transform 0.15s var(--ease), opacity 0.2s; }
 .btn:active:not(:disabled) { transform: scale(0.95); }

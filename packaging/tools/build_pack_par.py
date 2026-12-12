@@ -18,7 +18,7 @@ files_sha256 は files.tsv の sha256．setup はこれで「入っている物�
 最後に，配布物の全ファイルからこの PC の利用者名・PC の名前・ホームの道のり・作業場の道のりを探す（--deny-file で足せる）．
 見つかったら一覧を出して終了コード 3（--allow-private で 0 のまま）．
 
-11/16 21 時（エンジン 2，本人の指摘「組み立てがほぼ 1 コア」）: build_pack.py の写しに並べて流す形を足した．
+11/16 21 時（エンジン 2，作者の指摘：組み立てがほぼ 1 コアしか使っていない）: build_pack.py の写しに並べて流す形を足した．
   --jobs N     部品ごとにプロセスを分けて組む（既定 min(8, CPU 数)）．manifest の部品の並びは sources.json の順のまま
   --threads T  1 つの部品の中で，ファイルの大きさ・sha256（1 周目）と，読み・圧縮（2 周目の先読み）をスレッドで並べる
                （既定 8．zip に書くのは元と同じ順に 1 本で）．大きなファイル（--big-mib，既定 32）は元の流し込みのまま
@@ -244,7 +244,7 @@ def deny_patterns(extra_file, sources):
     home = os.environ.get('USERPROFILE')
     if home:
         pats.add(home); pats.add(home.replace('\\', '/'))
-    for c in sources['components']:      # 作業場の道のり（E:\Work のような，元の置き場の頭 2 段）
+    for c in sources['components']:      # 作業場の道のり（D:\work のような，元の置き場の頭 2 段）
         for fr in c['from']:
             p = os.path.normpath(os.path.join(sources['_base'], fr['src']))
             parts = p.split(os.sep)

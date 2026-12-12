@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""11/19: 上げる前の 2 つの確かめ（0.1.1-1119 の事故の再発防止．本人「二度と起こさないようにして」）．
+"""11/19: 上げる前の 2 つの確かめ（0.1.1-1119 の事故の再発防止．作者の決め：二度と起こさない）．
 
   py -3 -X utf8 release_checks.py versions --new <新しい release の置き場> --base <前の目録 or 置き場> [--base ...]
   py -3 -X utf8 release_checks.py update-sim --new-dist <新しい Windows の配布物の置き場> (--from-feed <前の配布物の置き場> | --from-app <入れた先>) [--work <作業の置き場>]
@@ -73,6 +73,26 @@ def versions(a):
     if not new:
         print('新しい目録が見つからない:', a.new); return 1
     bad = 0
+    # 12/04 エンジン 3（検閲解除の直し 5．管理の GO 17:31）: 平らな置き場（GitHub のリリース）には，0.1.0-1115 の Windows の update.cmd が読む
+    # 古い名前の manifest.json（Windows の目録の写し．make_release.py が並べる．0.1.3・0.1.4 にもあった）も要る．無いと，0.1.0 から来た家の
+    # 古い更新の道具は新しい版を見つけられない
+    win = os.path.join(a.new, 'manifest-windows-x64.json')
+    if os.path.isdir(a.new) and os.path.isfile(win):
+        old_name = os.path.join(a.new, 'manifest.json')
+        if not os.path.isfile(old_name):
+            print('[失敗] manifest.json（0.1.0-1115 の Windows の update.cmd が読む名前）が無い．make_release.py で並べる'); bad += 1
+        elif open(old_name, 'rb').read() != open(win, 'rb').read():
+            print('[失敗] manifest.json が manifest-windows-x64.json の写しでない'); bad += 1
+    # 12/04（エンジン 2 のレビュー 18:17 の (g)）: 起動器（sync_home.engine_parts_mismatch）は「engine と engine-<種類> は同じ版」を前提に，違えば
+    # 起動のたびに「エンジンの部品の版がそろっていません」と言う．各 OS の目録で，engine と GPU 別のエンジン（id が engine-<variant> の物．
+    # 形のエンジン engine-<variant>-<形> は除く）の version が同じかを照らす（崩れる版は公開の前に止める）
+    for plat, m in new.items():
+        comps = m.get('components', [])
+        ev = next((c.get('version') for c in comps if c.get('id') == 'engine'), None)
+        for c in comps:
+            v = c.get('variant')
+            if ev and v and c.get('id') == f'engine-{v}' and c.get('version') != ev:
+                print(f'[失敗] {plat} {c["id"]}: 版 {c.get("version")} が engine の {ev} と違う（起動器が「エンジンの部品の版がそろっていません」と言う）'); bad += 1
     for bp in a.base:
         base = load_manifests(bp)
         for plat, m in new.items():

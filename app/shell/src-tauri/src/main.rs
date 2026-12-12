@@ -319,9 +319,7 @@ fn strip_appimage_env(c: &mut Command) {
 fn run_launcher(cfg: &Cfg, args: &[&str], secret: bool) -> Result<Out, String> {
     let started = Instant::now();
     let out = launcher_cmd(cfg, args).stdin(Stdio::null()).output().map_err(|e| {
-        let msg = tf("err.call", &[&cfg.python, &e.to_string()]);
-        cfg.log(&format!("call {} → 失敗 {msg}", args.join(" ")));
-        msg
+        fail(cfg, "err.call", &format!("call {}: {}: {e}", args.join(" "), cfg.python))
     })?;
     let code = out.status.code().unwrap_or(-1);
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -338,6 +336,13 @@ fn last_line(s: &str) -> String {
     s.lines().rev().find(|l| !l.trim().is_empty()).map(|l| redact(l.trim())).unwrap_or_default()
 }
 
+/// 0.2.0（11/27 本人 OK．確認箱 shell-errors-1127）: 失敗の詳しい中身（終了コード・道のり・内部の理由）は shell.log にだけ書き，
+/// 窓には短い文（strings.json の key）を出す．
+fn fail(cfg: &Cfg, key: &str, detail: &str) -> String {
+    cfg.log(&format!("失敗 {key}: {detail}"));
+    t(key)
+}
+
 /// トークンらしき物を含む行は見せない（INTERFACE.md の 6）．
 fn redact(line: &str) -> String {
     let low = line.to_ascii_lowercase();
@@ -352,7 +357,7 @@ fn status_json(cfg: &Cfg) -> Result<Value, String> {
     let o = run_launcher(cfg, &["status", "--json"], false)?;
     serde_json::from_str::<Value>(o.stdout.trim()).map_err(|_| {
         let why = if o.stderr.trim().is_empty() { last_line(&o.stdout) } else { last_line(&o.stderr) };
-        tf("err.status", &[&o.code.to_string(), &why])
+        fail(cfg, "err.status", &format!("終了コード {}: {why}", o.code))
     })
 }
 
@@ -534,6 +539,21 @@ fn after_gui_closed(app: &AppHandle) {
 
 // ------------------------------------------------------------------ 起動の流れ（「起動中」の画面から呼ぶ）
 
+/// 0.2.0（11/27 本人の頼み ⑧）: 起動の進捗バー．at＝今の位置（0〜1），next＝この段の間にゆっくり進めてよい先（窓が棒を描く）．
+fn step(app: &AppHandle, at: f64, next: f64) {
+    let _ = app.emit_to("main", "step", serde_json::json!({ "at": at, "next": next }));
+}
+
+/// 起動の道具の段の印「SYNC-STEP k/n」→ 棒の位置（起動の道具の分は 0.05〜0.90．前後は枠の段）．印でなければ None．
+fn step_of_mark(line: &str) -> Option<(f64, f64)> {
+    let (k, n) = line.strip_prefix("SYNC-STEP ")?.trim().split_once('/')?;
+    let (k, n) = (k.trim().parse::<f64>().ok()?, n.trim().parse::<f64>().ok()?);
+    if !(n >= 1.0 && k >= 1.0 && k <= n) {
+        return None;
+    }
+    Some((0.05 + 0.85 * (k - 1.0) / n, 0.05 + 0.85 * k / n))
+}
+
 fn progress(app: &AppHandle, line: &str) {
     let _ = app.emit_to("main", "progress", line.to_string());
 }
@@ -560,21 +580,26 @@ fn start_flow(app: &AppHandle) -> Result<tauri::Url, String> {
     let cfg = app.state::<Cfg>();
     cfg.log(&format!("起動の流れを始める（描画 {}，{} から）", cfg.gpu, cfg.gpu_from));
     progress(app, &t("prog.asking"));
+    step(app, 0.02, 0.05);
     if !cfg.launcher.exists() {
-        return Err(tf("err.no_launcher", &[&cfg.launcher.display().to_string()]));
+        return Err(fail(&cfg, "err.no_launcher", &cfg.launcher.display().to_string()));
     }
     let st = status_json(&cfg)?;
     if is_up(&st, "engine") && is_up(&st, "dsh") {
         let model = st.get("engine").and_then(|e| e.get("model")).and_then(Value::as_str).unwrap_or("?");
         progress(app, &tf("prog.already", &[model]));
+        step(app, 0.90, 0.92);
     } else {
         progress(app, &t("prog.starting"));
+        step(app, 0.05, 0.10);
         let mut child = launcher_cmd(&cfg, &["up", "--gui"])
+            .env("SYNC_STEP_MARKS", "1") // 0.2.0 ⑧: 段の印「SYNC-STEP k/n」を出させる（窓の一覧には出さない）
+            .env("SYNC_GUI_WINDOW", "1") // 0.2.0 ②: 窓向けの文（内部の行は起動の記録だけ，「・」と「k/5」を付けない）
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| tf("err.call", &[&cfg.python, &e.to_string()]))?;
+            .map_err(|e| fail(&cfg, "err.call", &format!("up --gui: {}: {e}", cfg.python)))?;
         let t0 = Instant::now();
         // 標準エラーは別の糸で全部読む（詰まらせないため）．失敗の理由に使う．
         let mut err_pipe = child.stderr.take();
@@ -592,25 +617,34 @@ fn start_flow(app: &AppHandle) -> Result<tauri::Url, String> {
                 if l.is_empty() {
                     continue;
                 }
+                if l.starts_with("SYNC-STEP ") {
+                    if let Some((at, next)) = step_of_mark(l) {
+                        step(app, at, next);
+                    }
+                    continue; // 機械向けの行は窓に出さない（失敗の理由の「最後の行」にもしない）
+                }
                 let l = redact(l);
                 progress(app, &l);
                 last = l;
             }
         }
-        let status = child.wait().map_err(|e| tf("err.wait", &[&e.to_string()]))?;
+        let status = child.wait().map_err(|e| fail(&cfg, "err.wait", &e.to_string()))?;
         let stderr = err_reader.join().unwrap_or_default();
         let code = status.code().unwrap_or(-1);
         cfg.log(&format!("call up --gui → {code}（{} ms）", t0.elapsed().as_millis()));
         if code != 0 {
-            let why = last_line(&stderr);
-            let why = if why.is_empty() { last } else { why };
-            return Err(tf("err.up", &[&code.to_string(), &why]));
+            // 0.2.0（本人 OK）: 赤い枠には，起動の道具が窓に最後に出した利用者向けの文（②）．それが無いか，起動の道具が思わぬ形で
+            // 止まった（標準エラーに Python のエラー）ときは「起動の途中で止まりました。」．終了コードと標準エラーの最後は shell.log へ
+            cfg.log(&format!("up --gui の失敗: 終了コード {code}; 標準エラーの最後: {}; 窓の最後: {last}", last_line(&stderr)));
+            let crashed = stderr.contains("Traceback (most recent call last)");
+            return Err(if last.is_empty() || crashed { t("err.up") } else { last });
         }
     }
     progress(app, &t("prog.url"));
+    step(app, 0.92, 0.95);
     let o = run_launcher(&cfg, &["gui-url"], true)?;
     if o.code != 0 {
-        return Err(tf("err.url", &[&o.code.to_string(), &last_line(&o.stderr)]));
+        return Err(fail(&cfg, "err.url", &format!("終了コード {}: {}", o.code, last_line(&o.stderr))));
     }
     let raw = o.stdout.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_string();
     let url: tauri::Url = raw.parse().map_err(|_| t("err.url_form"))?;
@@ -618,8 +652,9 @@ fn start_flow(app: &AppHandle) -> Result<tauri::Url, String> {
         return Err(t("err.url_scheme"));
     }
     progress(app, &t("prog.connect"));
+    step(app, 0.95, 0.99);
     if !wait_reachable(&url, Duration::from_secs(60)) {
-        return Err(tf("err.reach", &[url.host_str().unwrap_or("?"), &url.port_or_known_default().unwrap_or(0).to_string()]));
+        return Err(fail(&cfg, "err.reach", &format!("{}:{}", url.host_str().unwrap_or("?"), url.port_or_known_default().unwrap_or(0))));
     }
     Ok(url)
 }
@@ -635,11 +670,12 @@ fn start(app: AppHandle) {
         match r {
             Ok(url) => {
                 progress(&app, &t("boot.ready"));
+                step(&app, 1.0, 1.0);
                 let _ = app.emit_to("main", "ready", ());
                 if let Some(w) = app.get_webview_window("main") {
                     app.state::<Cfg>().log("会話の画面へ移る");
                     if let Err(e) = w.navigate(url) {
-                        let _ = app.emit_to("main", "failed", tf("err.navigate", &[&e.to_string()]));
+                        let _ = app.emit_to("main", "failed", fail(&app.state::<Cfg>(), "err.navigate", &e.to_string()));
                     }
                 }
             }
@@ -678,7 +714,7 @@ async fn close_choice(app: AppHandle, choice: String) -> Result<(), String> {
                 if o.code != 0 {
                     let why = last_line(&o.stderr);
                     let why = if why.is_empty() { last_line(&o.stdout) } else { why };
-                    return Err(tf("err.stop", &[&o.code.to_string(), &why]));
+                    return Err(fail(&cfg, "err.stop", &format!("終了コード {}: {why}", o.code)));
                 }
                 if choice == "all" {
                     app.exit(0);

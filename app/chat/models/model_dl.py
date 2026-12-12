@@ -5,7 +5,9 @@
                             [--local-dir <置き場を替える>] [--only MANIFEST.json ...] [--verify-only] [--endpoint URL]
 
 流れ:
-  1. 一覧（models.json）の 1 件を読む．置き場の空きが「残りの大きさ＋2 GiB」より少なければ断る．
+  1. 一覧（models.json）の 1 件を読む．置き場の空きが「要る分＋2 GiB」より少なければ断る（11/26: 要る分は，一覧の版の物と
+     分かっているファイル（huggingface_hub の印の commit・etag か，verified-<id>.json の revision・sha256）を除いた大きさから，
+     途中のファイルの分を引いた物．同じ大きさでも版の分からないファイルは落とし直す物として数える）．
   2. MANIFEST.json を先に落とす（小さい）．各ファイルの大きさと sha256 はここから読む．
   3. 小さいファイルから順に huggingface_hub.hf_hub_download(local_dir=置き場) で落とす．途中で止めても，
      置き場の .cache/huggingface/download/ に残る途中のファイル（.incomplete）から続きを落とす（同じ呼び出しで再開）．
@@ -261,6 +263,132 @@ def explain(e):
 KEPT = []   # 検査で合わなかったが，前から手元にあったので消さなかったファイル
 
 
+# 11/26 エンジン 3（0.2.0 の候補．空きの見積もりの直し）: 前は「一覧と同じ大きさのファイル」を持っている物と数えたので，
+# 同じ大きさで中身が違うファイル（版を上げた・手で写した・壊れた）を huggingface_hub が落とし直すとき，その分の空きを見ず，
+# 途中で空きが尽きて数十 GB の .incomplete が残りえた．いまは「一覧の版の物と分かっている」ファイルだけを持っている物と数え，
+# ほかは全体の大きさから，そのファイルの途中のファイル（.incomplete）の分だけを引く．
+def _hf_meta(f):
+    """huggingface_hub の印（<置き場>/.cache/huggingface/download/<道のり>.metadata: commit・etag・時刻の 3 行）．無ければ None"""
+    p = os.path.join(LOCAL, ".cache", "huggingface", "download", *f.split("/")) + ".metadata"
+    try:
+        with open(p, encoding="utf-8") as fh:
+            return {"commit": fh.readline().strip(), "etag": fh.readline().strip(), "ts": float(fh.readline().strip())}
+    except (OSError, ValueError):
+        return None
+
+
+def _partial_bytes(f):
+    """このファイルの途中のファイルの大きさ（いちばん大きい物）．huggingface_hub 1.x の名前は，印と同じフォルダーの
+    「<印の名前の sha1 の urlsafe base64>.<etag>.incomplete」（_local_folder.py の incomplete_path）"""
+    import base64
+    parts = f.split("/")
+    d = os.path.join(LOCAL, ".cache", "huggingface", "download", *parts[:-1])
+    pre = base64.urlsafe_b64encode(hashlib.sha1((parts[-1] + ".metadata").encode()).digest()).decode() + "."
+    best = 0
+    try:
+        for n in os.listdir(d):
+            if n.startswith(pre) and n.endswith(".incomplete"):
+                best = max(best, os.path.getsize(os.path.join(d, n)))
+    except OSError:
+        pass
+    return best
+
+
+def _known_current(f, size, revision, sha):
+    """手元のファイルが一覧の版の物と分かっているか．sha256 のある物は sha256 で，無い物（pack．MANIFEST.json で照らす）は
+    固定の revision で見る．どちらも分からない物は「分からない」（＝持っていないと数える）"""
+    p = os.path.join(LOCAL, f)
+    try:
+        st = os.stat(p)
+    except OSError:
+        return False
+    if st.st_size != size:
+        return False
+    m = _hf_meta(f)    # huggingface_hub が落とした後に触られていない（huggingface_hub と同じ「時刻 − 1 秒」の決まり）
+    if m and st.st_mtime - 1 <= m["ts"] and ((sha and m["etag"] == sha) or (not sha and revision and m["commit"] == revision)):
+        return True
+    h = (_hash_record().get("files") or {}).get(f) or {}    # 空きが足りないときにその場で照らした結果（recheck_same_size）
+    if sha and h.get("sha256") == sha and h.get("bytes") == st.st_size and str(h.get("mtime_ns")) == str(st.st_mtime_ns):
+        return True
+    try:
+        v = json.load(open(os.path.join(VERIFIED_DIR, f"verified-{A.id}.json"), encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    r = (v.get("files") or {}).get(f) or {}
+    if not (v.get("ok") and os.path.abspath(str(v.get("local_dir", ""))).lower() == os.path.abspath(LOCAL).lower()
+            and r.get("bytes") == st.st_size and str(r.get("mtime_ns")) == str(st.st_mtime_ns)):
+        return False
+    return bool((sha and r.get("sha256") == sha) or (not sha and revision and v.get("revision") == revision))
+
+
+def _hash_record_path():
+    return os.path.join(VERIFIED_DIR, f"hashcheck-{A.id}.json")
+
+
+def _hash_record():
+    try:
+        h = json.load(open(_hash_record_path(), encoding="utf-8"))
+        if os.path.abspath(str(h.get("local_dir", ""))).lower() == os.path.abspath(LOCAL).lower():
+            return h
+    except (OSError, ValueError):
+        pass
+    return {"id": A.id, "local_dir": os.path.abspath(LOCAL), "files": {}}
+
+
+def _write_json_atomic(p, d):
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    t = p + ".tmp"
+    with open(t, "w", encoding="utf-8") as fh:
+        json.dump(d, fh, ensure_ascii=False, indent=1)
+    os.replace(t, p)
+
+
+def recheck_same_size(files, sizes, revision, shas):
+    """11/26（止めない形）: 空きが足りないと出たときだけ，「分からない」が大きさの合うファイル（手で写した物など）を，
+    その場で sha256 で照らす．照らした結果は 1 ファイル終わるごとに hashcheck-<id>.json に残すので，途中で止めても
+    （止める印・中断）照らし終えたファイルは残り，次はその続きから照らす（1 つのファイルの途中からは続けられない）．
+    画面は今の「ファイルを検査しています N%」（state verifying・verify の進み具合）をそのまま使う"""
+    cand = []
+    for f in files:
+        p = os.path.join(LOCAL, f)
+        if (shas.get(f) and os.path.isfile(p) and os.path.getsize(p) == sizes.get(f, -1)
+                and not _known_current(f, sizes.get(f, -1), revision, shas.get(f))):
+            cand.append(f)
+    if not cand:
+        return 0
+    total = sum(sizes[f] for f in cand)
+    S.update(state="verifying", verify={"done_bytes": 0, "total_bytes": total, "bad": [], "file": None})
+    write(True)
+    done = [0]
+
+    def on(n):
+        done[0] += n
+        S["verify"]["done_bytes"] = done[0]
+        write()
+    hc = _hash_record()
+    for f in cand:
+        S["verify"]["file"] = f
+        p = os.path.join(LOCAL, f)
+        st0 = os.stat(p)
+        got = sha256_of(p, on)          # 8 MiB ごとに止める印を見る（Stopped）
+        st = os.stat(p)
+        if st.st_mtime_ns != st0.st_mtime_ns or st.st_size != st0.st_size:
+            continue                    # 照らす間に書き換わった物は残さない
+        hc.setdefault("files", {})[f] = {"bytes": st.st_size, "mtime_ns": str(st.st_mtime_ns), "sha256": got}
+        hc["at"] = time.time()
+        _write_json_atomic(_hash_record_path(), hc)
+    return total
+
+
+def need_bytes(files, sizes, revision, shas):
+    """落とすのに要るバイト数（空きの見積もり）．分かっている物は 0，ほかは大きさ − 途中のファイルの分"""
+    n = 0
+    for f in files:
+        if not _known_current(f, sizes.get(f, -1), revision, shas.get(f)):
+            n += max(0, sizes.get(f, 0) - _partial_bytes(f))
+    return n
+
+
 def verify(files, manifest, deletable=()):
     """MANIFEST.json の sha256 で確かめる．合わないファイルの名前を返す．消すのは deletable（今回ダウンロードした物）だけで，
     前から手元にあったファイルは消さない（11/15: 本人が作った pack の専門家のファイルを，検査のボタンで消さないため）"""
@@ -300,7 +428,7 @@ def verify(files, manifest, deletable=()):
                 os.remove(meta)
         else:
             st = os.stat(p)
-            rec[f] = {"bytes": st.st_size, "mtime_ns": str(st.st_mtime_ns)}
+            rec[f] = {"bytes": st.st_size, "mtime_ns": str(st.st_mtime_ns), "sha256": got}   # 11/26: 照らした指紋も残す
     S["verify"]["bad"] = bad
     return bad, rec
 
@@ -332,16 +460,32 @@ def main():
                   local_dir=LOCAL, tqdm_class=Progress)
         if A.endpoint:
             kw["endpoint"] = A.endpoint
-        # 空きの確かめ（残りの大きさ＋2 GiB）
-        have = 0
-        for f in files:
-            p = os.path.join(LOCAL, f)
-            if os.path.exists(p) and os.path.getsize(p) == sizes.get(f, -1):
-                have += sizes[f]
+        # 空きの確かめ（要る分＋2 GiB）．11/26: 要る分は need_bytes（一覧の版の物と分かっているファイルだけを除き，
+        # 途中のファイルの分を引く）．前の「大きさの合うファイルは持っている」は，同じ大きさで落とし直す物を見落とした
         total = sum(sizes.get(f, 0) for f in files)
+        rev = hf.get("revision") or ""
+        shas = {f["path"]: f.get("sha256") for f in M["files"]}
+        need = need_bytes(files, sizes, rev, shas)
         free = shutil.disk_usage(LOCAL).free
-        if free < total - have + 2 * GIB:
-            fail(f"置き場のドライブの空きが足りません（要 {(total - have) / GIB + 2:.1f} GiB、空き {free / GIB:.1f} GiB）", 3)
+        if free < need + 2 * GIB:
+            # 11/26（止めない形）: 足りないと出たときだけ，大きさの合うファイルをその場で照らして数え直す．pack は一覧に
+            # sha256 が無いので，先に MANIFEST.json（小さい．いつも最初に落とす物）を落として，その sha256 で照らす
+            if "MANIFEST.json" in files and not all(shas.get(f) for f in files if f != "MANIFEST.json"):
+                try:
+                    hfh.hf_hub_download(filename="MANIFEST.json", **kw)
+                    mf = json.load(open(os.path.join(LOCAL, "MANIFEST.json"), encoding="utf-8")).get("files") or {}
+                    for f in files:
+                        if not shas.get(f) and (mf.get(f) or {}).get("sha256") and mf[f].get("bytes") == sizes.get(f):
+                            shas[f] = mf[f]["sha256"]
+                except Stopped:
+                    raise
+                except Exception as e:     # noqa: BLE001  つながらない・読めない: 照らせないまま，下の決まりで断る
+                    print(f"[model_dl] MANIFEST.json for the space check: {explain(e)}", flush=True)
+            if recheck_same_size(files, sizes, rev, shas):
+                need = need_bytes(files, sizes, rev, shas)
+                S.update(verify=None)
+            if free < need + 2 * GIB:
+                fail(f"置き場のドライブの空きが足りません（要 {need / GIB + 2:.1f} GiB、空き {free / GIB:.1f} GiB）", 3)
         # 小さいファイルから（MANIFEST.json が一番先．大きいファイルは最後）
         order = sorted(files, key=lambda f: (f != "MANIFEST.json", sizes.get(f, 0)))
         S.update(state="downloading", total_bytes=total, files_total=len(order), done_bytes=0)
@@ -372,7 +516,8 @@ def main():
         manifest = {f["path"]: {"bytes": f["bytes"], "sha256": f.get("sha256")} for f in M["files"]}
         bad, rec = verify(files, manifest, deletable=set() if A.verify_only else {f for f in files if f not in pre})
         out = {"id": A.id, "local_dir": os.path.abspath(LOCAL), "at": time.time(), "ok": not bad and not A.only,
-               "partial": bool(A.only), "bad": bad, "files": rec}
+               "partial": bool(A.only), "bad": bad, "files": rec,
+               "revision": (M.get("hf") or {}).get("revision") or ""}   # 11/26: どの版で確かめたか
         os.makedirs(VERIFIED_DIR, exist_ok=True)
         json.dump(out, open(os.path.join(VERIFIED_DIR, f"verified-{A.id}.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
         if bad:
@@ -394,7 +539,8 @@ def main():
     st = os.stat(mpath)
     rec["MANIFEST.json"] = {"bytes": st.st_size, "mtime_ns": str(st.st_mtime_ns)}
     out = {"id": A.id, "local_dir": os.path.abspath(LOCAL), "at": time.time(), "ok": not bad and not A.only,
-           "partial": bool(A.only), "bad": bad, "files": rec}
+           "partial": bool(A.only), "bad": bad, "files": rec,
+           "revision": (M.get("hf") or {}).get("revision") or ""}   # 11/26: どの版で確かめたか
     os.makedirs(VERIFIED_DIR, exist_ok=True)
     json.dump(out, open(os.path.join(VERIFIED_DIR, f"verified-{A.id}.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     if bad:

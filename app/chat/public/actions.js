@@ -41,6 +41,53 @@ async function setArchived(id, on) {
   }
 }
 
+// 11/27 (Sync-Strata 0.2.0, m1127-gui-delete): delete a chat completely - dsh has no delete, only archive, so the chat is archived
+// (its running work stopped) and the relay (POST /m/chat/purge) removes what dsh keeps of it and of the chats it called, the
+// attachments only they used, and the saved K/V of them; then it is taken out of the archive list.  Asked once, as a danger.
+async function purgeSession(id) {
+  const self = Store.S.sessions.get(id);
+  const running = !!(self && self.running) || Store.runningUnder(id) > 0;   // the chat or one of the chats it called works now
+  const ok = await confirmSheet({
+    title: tr("Delete completely"),
+    message: [tr("This conversation will be deleted. This cannot be undone."), tr("The records of the work it called (subagents) are deleted too."),
+      tr("Chat cache saved by an earlier version is removed after 2 days unused, or when the storage limit is reached."),
+      running ? tr("Running work is stopped first.") : ""].filter(Boolean).join("\n"),
+    okLabel: tr("Delete completely"), danger: true,
+  });
+  if (!ok) return false;
+  try {
+    if (!Store.isArchived(id)) Store.applyRegistry(await Api.archive(id, true));
+    const r = await fetch(`/m/chat/purge?id=${encodeURIComponent(id)}`, { method: "POST", headers: { "x-dsh-mobile": "1" }, credentials: "same-origin", cache: "no-store" });
+    const b = await r.json().catch(() => ({}));
+    if (!r.ok || !b.ok) throw new Error(b.error || tr("Failed (HTTP {0})", [r.status]));
+    // out of this page's lists at once, with the chats it called (b.ids).  dsh keeps a chat it has loaded in its own list until it
+    // lets it go (a restart), so the relay remembers the deleted ids and the page leaves them out (Store.forget / GET /m/chat/purged).
+    // The chat stays archived: dsh's archive gate keeps a chat it still holds from running a step (and writing its record again).
+    const gone = new Set([id, ...(Array.isArray(b.ids) ? b.ids : [])]);
+    for (let grew = true; grew;) {
+      grew = false;
+      for (const [cid, c] of Store.S.children) if (!gone.has(cid) && gone.has(c.parentSessionId)) { gone.add(cid); grew = true; }
+    }
+    Store.forget([...gone]);
+    toast(b.kv_error ? tr("Deleted. Some cache could not be removed: {0}", [b.kv_error]) : tr("Deleted"));
+    return true;
+  } catch (e) {
+    toast(errorText(e));
+    return false;
+  }
+}
+
+// 11/27 (Sync-Strata 0.2.0, m1127-gui-workdir): dsh cannot move a chat to another folder, so a new chat starts there: the folder
+// picked here becomes the new-chat screen's folder.
+function newSessionElsewhere(currentWs, go) {
+  const start = (w) => {
+    if (!w || !w.workspaceId) return;
+    try { localStorage.setItem("dsh-mobile-workspace", w.workspaceId); } catch { /* the screen falls back to the first folder */ }
+    if (go) go("#/new"); else location.hash = "#/new";
+  };
+  openWorkspaceSheet({ currentId: currentWs && currentWs.workspaceId, title: tr("New chat in another folder"), onPick: start, onAdded: start });
+}
+
 function renameSession(id) {
   const t = Store.title(id);
   openPrompt({
@@ -53,7 +100,7 @@ function sheetItem(iconName, label, fn, cls = "") {
   return h("button", { class: `sheet-item with-icon ${cls}`, type: "button", onclick: fn }, icon(iconName), label);
 }
 
-// 11/10: セッションの権限（本人「右上メニューに，セッションの権限変更を追加してほしい」）．dsh の permission presets
+// 11/10: セッションの権限（作者の決め：右上のメニューからセッションの権限を変えられるようにする）．dsh の permission presets
 // （いまは 閲覧のみ・ワークスペース内で編集・フルアクセス）から選ぶ．いまの値は session/control の permissions.currentValue，
 // 切り替えは「/permission <名前>」（dsh の画面の選び方と同じ）．フルアクセスは dsh の画面と同じく一度だけ確かめる
 const PERMISSION_NAMES = () => ({
@@ -130,7 +177,9 @@ function openSessionActions(id, opts = {}) {
     archived
       ? sheetItem("restore", tr("Restore from archive"), run(() => setArchived(id, false), "unarchive"))
       : sheetItem("archive", tr("Archive"), run(() => setArchived(id, true), "archive")),
+    sheetItem("folderPlus", tr("New chat in another folder"), () => { s.close(true); newSessionElsewhere(w, opts.go); }),   // 11/27 (0.2.0)
     opts.extra ? opts.extra((instant) => s.close(instant)) : null,
+    sheetItem("trash", tr("Delete completely"), run(() => purgeSession(id), "purge"), "bad"),   // 11/27 (0.2.0): last, as a danger
     opts.footer ? h("div", { class: "sheet-note muted" }, opts.footer) : null,
   ]);
 }

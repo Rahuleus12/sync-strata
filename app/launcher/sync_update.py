@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""更新を画面から（11/18 係 W9．本人「今回入れよう」．本家 Strata は設定の中に更新の欄がある）．標準ライブラリだけ．
+"""更新を画面から（11/18 係 W9．作者の決めで入れた．本家 Strata は設定の中に更新の欄がある）．標準ライブラリだけ．
 
   sync.py update check [--json] [--local] [--source 置き場] [--lang ja|en|zh]
         落とさず入れ替えず，いまの版・新しい版・変わる部品と大きさ・リリースの説明を調べる（画面の「更新を確かめる」．中継 GET /m/update）．
@@ -54,8 +54,43 @@ def _lang(argv):
     return v[:2] if v[:2] in ("ja", "en", "zh") else ""
 
 
-def run_check(argv):
-    """update_core の --check を流して dict を返す（落ちずに kind で返す）"""
+def refresh_root_tool(root):
+    """12/04 エンジン 3（検閲解除の直し 4．管理の GO 17:31）: 入れた先の更新の道具（<入れた先>\\update.cmd・update.sh）を，部品 pack の物
+    （app\\pack\\update.cmd・update.sh．今の版の 1 本で動く更新の道具）で置き換える．配布の道具の Set-Stubs と同じ写し方（同じなら何もしない）．
+    0.1.0-1115 の配布の道具の update は Set-Stubs を流さなかったので，0.1.0 から来た家の入れた先の道具は 0.1.0 の物（--check を知らない）の
+    ままで，画面の「更新を確かめる」が「スタートメニューの更新を 1 回」と言い続けた（11/17 H から update でも写す）．置き換えたら True"""
+    name = "update.cmd" if IS_WIN else "update.sh"
+    cur, pack = os.path.join(root, name), os.path.join(root, "app", "pack", name)
+    try:
+        if not (os.path.isfile(cur) and os.path.isfile(pack)):
+            return False
+        with open(pack, "rb") as f:
+            new = f.read()
+        with open(cur, "rb") as f:
+            if f.read() == new:
+                return False
+        tmp = cur + ".new"
+        shutil.copy2(pack, tmp)      # copy2: update.sh keeps its run bit
+        os.replace(tmp, cur)
+        return True
+    except OSError:
+        return False
+
+
+def run_check(argv, _again=True):
+    """update_core の --check を流して dict を返す（落ちずに kind で返す）．
+    12/04: 入れた先の道具が古い（old_tool）時は，部品 pack の道具で置き換えて 1 回だけ流し直す（refresh_root_tool）"""
+    d = _run_check(argv)
+    if _again and d.get("kind") == "old_tool":
+        root = install_root(argv)
+        if root and refresh_root_tool(root):
+            d2 = _run_check(argv)
+            d2["tool_refreshed"] = True
+            return d2
+    return d
+
+
+def _run_check(argv):
     root = install_root(argv)
     if not root:
         return {"ok": False, "kind": "not_installed", "platform": "windows-x64" if IS_WIN else "linux-x64"}
@@ -145,7 +180,9 @@ if ($rc -eq 0) {
     Start-App
     for ($i = 8; $i -gt 0; $i--) { Start-Sleep -Seconds 1 }
 } else {
-    Say ('更新は済みませんでした（終了コード ' + $rc + '）。上の行を読んでください。前の版のままです。') ('The update did not finish (exit ' + $rc + '). Read the lines above. The previous version stays.')
+    # 12/04 (engine 2's review 18:17 (f)): exit 8 = only some parts were replaced (the GPU engine stays the previous version)
+    if ($rc -eq 8) { Say '一部の部品だけ新しくなりました（GPU のエンジンは前の版です。終了コード 8）。上の行を読んで、もう一度更新を流してください。' 'Only some parts were updated (the GPU engine is the previous version; exit 8). Read the lines above and run the update again.' }
+    else { Say ('更新は済みませんでした（終了コード ' + $rc + '）。上の行を読んでください。前の版のままです。') ('The update did not finish (exit ' + $rc + '). Read the lines above. The previous version stays.') }
     Say '手で入れる方法や、前の版に戻す方法は INSTALL の「更新する」にあります。' 'To install by hand or go back, see "Update" in INSTALL.'
     try { [void](Read-Host ($(if ($ja) { 'Enter を押すと、アプリを起こし直してこの窓を閉じます' } else { 'Press Enter to start the app again and close this window' }))) } catch { }
     Start-App
@@ -202,6 +239,15 @@ body() {
     say "更新が済みました。アプリを起こし直します。" "The update is done. Starting the app again."
     start_app
     [ -n "$SU_INTERACTIVE" ] && sleep 8
+  elif [ $rc -eq 8 ]; then
+    # 12/04 (engine 2's review 18:17 (f)): only some parts were replaced (the GPU engine stays the previous version)
+    say "一部の部品だけ新しくなりました（GPU のエンジンは前の版です。終了コード 8）。上の行を読んで、もう一度更新を流してください。" "Only some parts were updated (the GPU engine is the previous version; exit 8). Read the lines above and run the update again."
+    say "手で入れる方法や、前の版に戻す方法は INSTALL の「更新する」にあります。" "To install by hand or go back, see \"Update\" in INSTALL."
+    if [ -n "$SU_INTERACTIVE" ]; then
+      say "Enter を押すと、アプリを起こし直してこの窓を閉じます" "Press Enter to start the app again and close this window"
+      read -r _
+    fi
+    start_app
   else
     say "更新は済みませんでした（終了コード $rc）。上の行を読んでください。前の版のままです。" "The update did not finish (exit $rc). Read the lines above. The previous version stays."
     say "手で入れる方法や、前の版に戻す方法は INSTALL の「更新する」にあります。" "To install by hand or go back, see \"Update\" in INSTALL."
