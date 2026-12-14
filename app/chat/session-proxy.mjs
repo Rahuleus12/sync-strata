@@ -90,7 +90,7 @@ const ROOT_RESTORE = process.env.ROOT_RESTORE !== "0";   // 11/9: a new chat res
 const INDEX = path.join(DIR, "index.json");
 const WARM_HEAD = process.env.WARM_HEAD_FILE || "";   // 11/18 W11: empty = the head is not recorded
 const MAX_HEADS = 4;
-// 12/10 engine 3 (the person 09:0x: 「読み込みを100トークンにする修正は0.2.0に入れたい」; engine 2's dsh-first-msgs-pin-e2-1209.md plan P1
+// 12/10 engine 3 (the author's decision 09:0x: the fix that brings the first read to about 100 tokens goes into 0.2.0; engine 2's dsh-first-msgs-pin-e2-1209.md plan P1
 // and plan-read100-e2-1210.md (A); the manager 09:09): dsh puts the user's first text second and appends, between it and the first
 // answer, the workspace instructions (AGENTS.md ...), the runtime context and the skill catalog.  The instructions and the catalog are
 // the same in every chat of a workspace, but behind the user's text nothing of them could be reused.  They are moved to right after
@@ -328,7 +328,7 @@ const leaderOf = () => [...heads].sort((a, b) => b.count - a.count || (a.last < 
 const isMainChat = (id) => typeof id === "string" && id.startsWith("session-");
 const latestMainOf = () => heads.filter((h) => h.lastMain).sort((a, b) => (a.lastMain < b.lastMain ? 1 : -1))[0]?.key ?? null;
 let headLatestMain = null;
-// 12/10 15:4x engine 3 (the manager 15:42, item 3; the person 15:3x: 「エンジン側の変更は認めない。起動の道具と、ハーネス側の変更のみで。」): the warm-up
+// 12/10 15:4x engine 3 (the manager 15:42, item 3; the author's decision 15:3x: no change on the engine's side, only the launcher and the harness): the warm-up
 // uses the head of the model being started.  Each head record carries the model it was used with (model_id = the name the launcher writes to
 // HEAD_MODEL_NAME_FILE, the same as the head files' model), and the head a model's main chats used last is kept for each model (not only
 // the one of all); the launcher picks by it (sync_launch.head_warm_body).  A real request's first turn says whether the warm-up's head was
@@ -632,8 +632,8 @@ async function restore(e) {
 }
 
 // --- head files (12/10, the person's しおり) ---
-// 12/10 engine 3 (the person 12:2x, through the manager: 「その、「セッション開始直後の状態のしおり」を常にストレージorRAMに保存しておけば解決
-// なのでは？」; the manager 12:38; engine 1 12:29 from the engine's code: a head-only request leaves checkpoints at the root and at the end
+// 12/10 engine 3 (the author's idea 12:2x, through the manager: keep a bookmark of the state right after a session starts on storage or in RAM
+// and the problem goes away; the manager 12:38; engine 1 12:29 from the engine's code: a head-only request leaves checkpoints at the root and at the end
 // of the head (= the pin), so a save right after the warm-up holds "root + pin", a restore puts exactly those back, and a new chat of the
 // same head sent right after it reads from the pin).  Before: once Strata answered anything else after the warm-up (dsh's small title
 // helper, another chat's turn), a new chat restored the smallest pinned conversation file - its deepest checkpoint is past the pin, so it
@@ -954,8 +954,8 @@ async function firstUseHeadFile(job, top) {
   const runOnly = HEAD_FILE_PERSIST && !!engineId() && job.tail !== 0;   // E2 16:15: only an explicit 0 makes a file for later runs
   if (!(await writeHeadFile(job, o.P, " (first use of this head in this run)" + (runOnly ? `; this run only: tail skip ${job.tail === null || job.tail === undefined ? "of the start" : job.tail}` : ""), runOnly))) firstUseFailed.add(fk);
 }
-// --- the other efforts' heads read in the background (12/10 16:1x engine 3; the person 16:0x through the manager: 「ほかの思考の深さの頭を
-// 起動の後に裏で読んで控える」; relay side only, engine 1 F2: closing the request stops the engine in about 1 s) ---
+// --- the other efforts' heads read in the background (12/10 16:1x engine 3; the author's decision 16:0x through the manager: read the heads of the other
+// reasoning efforts in the background after the start and keep them; relay side only, engine 1 F2: closing the request stops the engine in about 1 s) ---
 //  - when the warm-up's head is in Strata (its answer, or its head file restored) and nothing waits, the relay reads, one by one, the head of
 //    each other effort the model takes (effortsFor: dsh's offer and the model's chat template, below)
 //    with only reasoning_effort replaced - as a head-only request (tail skip 0), and saves its head file (as the first use does); an effort
@@ -1303,6 +1303,7 @@ function forward(job) {
         return;
       }
       job.started = true;
+      if (ur.statusCode === 200) tapStop(ur, job);   // 0.2.1 #11: why the engine stopped (the stream goes to dsh unchanged)
       if (!res.headersSent) {
         res.writeHead(ur.statusCode, ur.headers);
         ur.pipe(res);
@@ -1594,6 +1595,49 @@ function addUsage(chat, top) {
   if (ids.length > USAGE_MAX) for (const id of ids.sort((a, b) => usage[a].at - usage[b].at).slice(0, ids.length - USAGE_MAX)) delete usage[id];
   writeUsage();
 }
+// 0.2.1 #11 (12/13 engine 3; serve's strata_stop_reason, engine 1, engine 2's GO 20:11): why the engine stopped a reply, when it was
+// not the plain end or the output limit.  serve keeps finish_reason "length" for these (dsh then says "the output limit") and puts the
+// reason in strata_stop_reason on the last chunk; dsh does not pass that field on, so the proxy picks it out of the stream it relays
+// (tapStop: the stream is piped to dsh unchanged) and keeps the newest few per chat in SESSION_DIR\chat-stops.json.  The chat page
+// asks for them through the relay (GET /proxy/stops?chats=...) to say why its "stopped" marker came.
+const STOPS = path.join(DIR, "chat-stops.json");
+const STOPS_SHOWN = new Set(["repeat", "reasoning_loop", "nonfinite"]);
+const STOPS_PER_CHAT = 16, STOPS_MAX_CHATS = 500;
+let stops = {};
+function loadStops() {
+  try { const j = JSON.parse(fs.readFileSync(STOPS, "utf8")); stops = j && typeof j === "object" ? j : {}; } catch { stops = {}; }
+}
+function addStop(job, reason) {
+  if (!job.chat || !STOPS_SHOWN.has(reason)) return;
+  const list = stops[job.chat] || (stops[job.chat] = []);
+  list.push({ at: Date.now(), reason });
+  if (list.length > STOPS_PER_CHAT) list.splice(0, list.length - STOPS_PER_CHAT);
+  const ids = Object.keys(stops);
+  if (ids.length > STOPS_MAX_CHATS) {
+    const last = (id) => stops[id][stops[id].length - 1].at;
+    for (const id of ids.sort((a, b) => last(a) - last(b)).slice(0, ids.length - STOPS_MAX_CHATS)) delete stops[id];
+  }
+  try { fs.writeFileSync(STOPS + ".tmp", JSON.stringify(stops)); fs.renameSync(STOPS + ".tmp", STOPS); } catch (e) { log(`stops: not written (${e.message})`); }
+  log(`#${job.n} the engine stopped the reply: ${reason} (chat …${job.chat.slice(-6)})`);
+}
+const STOP_RE = /"strata_stop_reason"\s*:\s*"([a-z_]+)"/g;
+function tapStop(ur, job) {
+  let carry = "", reason = null;
+  ur.on("data", (c) => {
+    const s = carry + c.toString("latin1");     // the key and its values are ASCII: no UTF-8 decoding across chunk edges needed
+    if (s.includes("strata_stop_reason")) for (const m of s.matchAll(STOP_RE)) reason = m[1];
+    carry = s.slice(-96);
+  });
+  ur.on("end", () => { if (reason) addStop(job, reason); });
+}
+function stopsView(req, res) {
+  const u = new URL(req.url, "http://x");
+  const ids = [...new Set(String(u.searchParams.get("chats") || "").split(","))].filter((x) => CHAT_ID_RE.test(x)).slice(0, 64);
+  const chats = {};
+  for (const id of ids) if (stops[id]) chats[id] = stops[id];
+  res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+  res.end(JSON.stringify({ chats, at: Date.now() }));
+}
 const usageRow = (x) => ({ requests: x.requests, input: x.input, cached: x.cached, output: x.output,
   prefill_tok_s: x.prompt_ms > 0 ? Math.round((10 * x.read) / (x.prompt_ms / 1000)) / 10 : null,
   decode_tok_s: x.decode_ms > 0 ? Math.round((10 * x.dgen) / (x.decode_ms / 1000)) / 10 : null });
@@ -1667,6 +1711,7 @@ const server = http.createServer((req, res) => {
   if (req.method === "GET" && req.url === "/proxy/status") return status(res);
   if (req.method === "GET" && req.url === "/proxy/current") return currentView(res);   // 11/27 (engine 2)
   if (req.method === "GET" && req.url.startsWith("/proxy/usage")) return usageView(req, res);   // 11/27 (engine 2)
+  if (req.method === "GET" && req.url.startsWith("/proxy/stops")) return stopsView(req, res);   // 0.2.1 #11
   if (req.method === "POST" && /\/chat\/completions(\?|$)/.test(req.url) && req.headers["x-sync-warm"]) {   // 11/18 W11: warm-up
     const chunks = [];
     req.on("data", (c) => chunks.push(c));
@@ -1704,6 +1749,7 @@ server.on("error", (e) => {
 server.listen(PORT, "127.0.0.1", () => {
   loadIndex();
   loadUsage();   // 11/27 (engine 2)
+  loadStops();   // 0.2.1 #11
   prune();
   loadHeads();
   loadMoved();   // 12/10 (the move)

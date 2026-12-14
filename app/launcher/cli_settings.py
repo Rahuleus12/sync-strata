@@ -1,5 +1,5 @@
-"""12/07 engine 3 (the manager 11:22; the person's GO 11:21 as relayed: "1M トークンのオンオフや言語混在防止機能、無検閲レバーなどの
-GUI から設定できる項目は CLI からも設定できるようにしてほしい").  A DRAFT for 0.2.0: nothing in app-1115 or any install changed.
+"""12/07 engine 3 (the manager 11:22; the author's GO 11:21 as relayed: every item the GUI can set - the 1M-token switch, the guard
+against mixed languages, the uncensor lever and the like - can be set from the CLI too).  A DRAFT for 0.2.0: nothing in app-1115 or any install changed.
 Stdlib only.  It would sit in app-1115\\launcher\\ beside sync_home.py and be imported by sync_home / sync_launch / sync.py
 (PATCHES-1207.md says where).
 

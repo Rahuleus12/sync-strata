@@ -101,7 +101,18 @@ def cmd_status(argv):
         h = _get(port, "/health")
     except Exception:
         h = {}
+    if h.get("loaded") is False:
+        # 0.2.1 #3（12/13 エンジン 3）: エンジン（strata）が落ちても，窓口（serve）は /health に答え続ける．前はそれだけで「動いています」と
+        # 出していた（12/13 01:1x の Linux の Melc-L）．serve の /health の loaded（エンジンのプロセスが生きているか）を見る
+        print(f"止まっています: エンジンが落ちました（窓口 http://127.0.0.1:{port} は動いています．次の頼みで起き直さない時は sync down と sync up で起こし直す）")
+        if stop:
+            print(sync_i18n.t("  前回の停止の理由: ") + sync_i18n.t(stop["say"]))
+            print(f"  （{stop['code']}: {stop['detail']}）")
+        return 1
     print(f"動いています: http://127.0.0.1:{port}  モデル {h.get('model', '?')}  画像 {'可' if h.get('images') else '不可'}  鍵 {'あり' if h.get('api_key') else 'なし'}")
+    _lc = long_context_note()     # 0.2.1 #5: 設定は入なのに前の起動で長い文脈を断った時は，その訳
+    if _lc and _lc.get("refused"):
+        print("  " + str(_lc["refused"].get("say") or ""))
     if stop:    # serve が起こし直した後も，同じ記録に続くので数に入る
         print(sync_i18n.t(f"  この起動の後、エンジンが {stop['count']} 回停止し、起動し直しました。") + _sep()
               + sync_i18n.t("最後の理由: ") + sync_i18n.t(stop["say"]))
@@ -133,6 +144,16 @@ def cmd_doctor(argv):
     import sync_env      # 11/26（Gemini のレビュー #15）: 先に GPU を調べ，Radeon ならその名前を preflight に渡す（画面用の NVIDIA の値で見立てない）
     ev = sync_env.check()
     d = wintune.preflight(pack, do_ssd="--ssd" in argv, amd_name=ev["gpu"].get("name") if ev["gpu"].get("vendor") == "amd" else None)
+    # 0.2.1 #13（12/13 エンジン 3）: Sync-M の勧めの文は，同じ GPU・同じ文脈の長さと K/V の形で前の起動が実際に取った席で（起動の画面と同じ数）
+    try:
+        _s = H.effective()
+        _lm = L.seats_learned((d.get("gpus") or [{}])[0].get("name"), (_s.get("context"), _s.get("kv_format")))
+        _seen = {p["name"]: _lm[L._seat_pack_key(p["dir"])] for p in L.PACKS if L._seat_pack_key(p["dir"]) in _lm}
+        if _seen.get("Sync-M") is not None and "settings" in d:
+            _old = [x for x in d["advice"] if x.startswith("Sync-M は") or x.startswith("ただし，")]
+            d["advice"] = wintune.sync_m_advice(d, _seen) + [x for x in d["advice"] if x not in _old]
+    except Exception:     # noqa: BLE001  読めなければ見込みの文のまま
+        pass
     if "error" in d:
         print(d["error"])
         return 3
@@ -143,6 +164,7 @@ def cmd_doctor(argv):
         # 出ていた．起動（sync up）と同じ見込みの値（表示アダプターのレジストリの大きさ．空きは総量 − 1.5 GiB）で出し，勧める pack も起動と
         # 同じ決め方（sync_launch.choose）にする．NVIDIA の PC の出力は前と同じ
         g = L.radeon_assumed_gpu(ev)
+        # 0.2.1 #16（12/13 エンジン 3）: 名前の無い GPU（調べで見つからない時）は「None」でなく「不明」と出す（2 か所の print）
         try:
             pick, _ = L.choose(dict(d, gpus=[g]), H.effective().get("preset") or "quality", "auto")
             if pick:
@@ -151,10 +173,11 @@ def cmd_doctor(argv):
             pass
         vt = g["vram_total_mib"] / 1024
         vtxt = "VRAM %.0f GiB，空きの見込み %.0f MiB" % (vt, g["vram_free_mib"]) if vt else "VRAM 不明"
-        print(f"RAM {d['ram']['total_gib']} GiB（空き {d['ram'].get('avail_if_stopped_gib') or d['ram']['avail_gib']} GiB）／GPU {g.get('name')}"
+        print(f"RAM {d['ram']['total_gib']} GiB（空き {d['ram'].get('avail_if_stopped_gib') or d['ram']['avail_gib']} GiB）／GPU {g.get('name') or '不明'}"
               f"（{vtxt}．Radeon は空きを読めないので見込み）")
     else:
-        print(f"RAM {d['ram']['total_gib']} GiB（空き {d['ram'].get('avail_if_stopped_gib') or d['ram']['avail_gib']} GiB）／GPU {g.get('name')}（VRAM の空き {g.get('vram_free_mib')} MiB，画面 {g.get('display_active')}）")
+        gtxt = (f"（VRAM の空き {g.get('vram_free_mib')} MiB，画面 {g.get('display_active')}）" if g.get("name") else "")   # 0.2.1 #16: 見つからない GPU に None の欄を出さない
+        print(f"RAM {d['ram']['total_gib']} GiB（空き {d['ram'].get('avail_if_stopped_gib') or d['ram']['avail_gib']} GiB）／GPU {g.get('name') or '不明'}{gtxt}")
     print(f"勧める pack: {rec}")
     for it in ev["blockers"]:
         print(" × " + sync_env.text(it, sync_i18n.lang()))
@@ -258,16 +281,39 @@ def cmd_down(argv):
     return 0 if out["engine"] in (None, "stopped") else 1
 
 
+def long_context_note():
+    """0.2.1 #5（12/13 エンジン 3）: 設定 long_context が入の時の，前の起動の長い文脈の結果（last.json の pick）．
+    {"on": 入ったか, "refused": 断った訳 {code, say, need_gb, have_gb} か None, "at": 起動の時刻, "model": 型の名前}．設定が切・記録が無い時は None"""
+    try:
+        if H.effective().get("long_context") != "on":
+            return None
+        with open(os.path.join(L.ROOT, "last.json"), encoding="utf-8") as f:
+            last = json.load(f)
+    except (OSError, ValueError, TypeError):
+        return None
+    pk = last.get("pick") if isinstance(last, dict) else None
+    if not isinstance(pk, dict):
+        return None
+    rf = pk.get("long_context_refused")
+    return {"on": bool(pk.get("long_context")), "refused": rf if isinstance(rf, dict) else None, "at": last.get("at"), "model": pk.get("name")}
+
+
 def status_dict():
     s = _settings()
     port = s["api_port"]
     up = L.health(port)
     model = None
+    loaded = None      # 0.2.1 #3: serve の /health の loaded（エンジンのプロセスが生きているか．up は窓口が答えるか＝前と同じ意味）
     if up:
         try:
             model = (_get(port, "/v1/models").get("data") or [{}])[0].get("id")
         except Exception:
             model = None
+        try:
+            _l = _get(port, "/health").get("loaded")
+            loaded = _l if isinstance(_l, bool) else None
+        except Exception:
+            loaded = None
     r = None
     try:
         ch = json.load(open(H.path("models-state", "choice.json"), encoding="utf-8"))
@@ -278,7 +324,8 @@ def status_dict():
     ms = H.models_state()
     relay_up = H.listening(s["relay_port"])
     return {
-        "engine": {"up": up, "model": model, "r": r, "port": port, "own": H.alive("engine"),
+        "long_context": long_context_note(),   # 0.2.1 #5
+        "engine": {"up": up, "loaded": loaded, "model": model, "r": r, "port": port, "own": H.alive("engine"),
                    "last_stop": L.stop_reason.since_last_start(L.ROOT)},   # 11/27 P5: {code, detail, say, count} か None
         "dsh": {"up": H.listening(s["dsh_port"]), "port": s["dsh_port"], "own": H.alive("dsh"),
                 "proxy": {"up": H.listening(s["proxy_port"]), "port": s["proxy_port"], "own": H.alive("proxy")}},
@@ -304,6 +351,7 @@ def cmd_settings(argv):
         if "--json" in argv:
             print_json({"settings": raw, "schema": {k: {"help": v[0], "default": v[2]} for k, v in H.SCHEMA.items()},
                         "features": feats,                             # 12/07: 画面が言語混在防止の 2 項目を出すか（P8）
+                        "long_context_note": long_context_note(),      # 0.2.1 #5: 画面の「長い文脈」の行が断った訳を出す
                         "switches": CS.switches(raw, defaults) if CS else [],
                         # 12/04 エンジン 3（Melc．管理の決め 17:27 の B の 3）: pending・shape も（画面が準備中のモデルを選べる物から外す）
                         "models": [{"id": m["id"], "name": m.get("name", m["id"]), "pending": bool(m.get("pending")), "shape": m.get("shape") or None}

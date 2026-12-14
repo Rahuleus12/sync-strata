@@ -311,7 +311,7 @@ def parse(argv):
             o['check'] = True
         elif k == 'local':        # --check のうち，ネットを見ずにいまの版だけ
             o['check'] = o['local'] = True
-        elif k == 'force':        # rollback で戻した版も，もう一度入れる（配布の道具の update --force に渡す）
+        elif k == 'force':        # 配布の道具の update --force に渡す（12/13 #17 から，戻した版は --force なしでも入る．前の版の道具との互換で受ける）
             o['force'] = True
         elif k in ('h', 'help'):
             say('使い方: update [--source 置き場] [--app-dir 入れた先] [--sync-home 設定の置き場] [--no-stop] [--force] [--check [--local]]\n'
@@ -356,7 +356,8 @@ def settings_feed(home, state):
 
 
 def plan_components(m, state, force=False):
-    """入れ替わる部品の一覧（配布の道具 installer.ps1 の Get-Plan と同じ決め方．ただしファイルは調べず，入れた先の記録（state.json）と比べる）"""
+    """入れ替わる部品の一覧（配布の道具 installer.ps1 の Get-Plan と同じ決め方．ただしファイルは調べず，入れた先の記録（state.json）と比べる）．
+    12/13 #17: force=False は更新の知らせ（--check）の形で，rollback で戻した版（skip）を出さない．更新を流す道は force=True で呼ぶ"""
     have_all = state.get('components') or {}
     skip = state.get('skip') or {}
     # 12/04 エンジン 3（Melc の部品 engine-<種類>-q4_lite）: この PC が入れている世代（variant のある部品を 1 つでも入れていれば，その variant）．
@@ -383,9 +384,11 @@ def plan_components(m, state, force=False):
             a, b = ver_key(hv), ver_key(nv)
             if a < b:
                 if skip.get(cid) == nv and not force:
-                    continue                  # rollback で戻した版は入れない
+                    continue                  # rollback で戻した版は知らせない（入れるのは利用者が更新を流した時．12/13 #17）
                 action = 'update'
             elif a == b and have.get('files_sha256') and c.get('files_sha256') and have['files_sha256'] != c['files_sha256']:
+                if skip.get(cid) == nv and not force:
+                    continue                  # 12/13 #17: 版の名前が同じまま戻した部品（dsh など）も知らせない
                 action, why = 'rebuild', 'same version, rebuilt'
         if action:
             out.append({'id': cid, 'name': c.get('name') or cid, 'action': action, 'from': (have or {}).get('version'), 'to': c.get('version'),
@@ -460,6 +463,10 @@ def check(here, o):
             new = m.get('release') or '?'
             comps = plan_components(m, state, o['force'])
             newer = ver_key(new) > ver_key(cur)
+            # 12/13 #17（管理の判断 22:5x）: rollback が全部戻せた時は，state の release を前の版の名前に戻し，戻した版の名前を
+            # rolled_back に残す．その版は知らせない（入れるのは利用者が更新を流した時．skip と同じく知らせのためだけ）
+            if newer and new == (state.get('rolled_back') or '') and not comps:
+                newer = False
             older = is_older(new, cur)
             # 12/09（直し 1）: 古い置き場の部品は出さない（available は偽，components は空）．前は版が古くても部品の比べだけで
             # available を真にしていたので，0.2.0 の家に 0.1.4 の dsh（同じ版 0.2.0-rc.2 の 11/21 の組み）が「作り直し」として出て，
@@ -634,10 +641,18 @@ def main(here, argv):
                 shutil.copyfileobj(r, w)
         # 4. 止める（版が変わるときだけ．同じ版なら確かめだけで，直す物があれば配布の道具が「動いている」と知らせる）
         # 12/07（無検閲の直し 1）: 同じ版でも作り直しの部品（plan_components の rebuild）があれば止める（動いたままだと配布の道具が rc 7 で何もしない）
-        rebuilt = [c['id'] for c in plan_components(feed.m, state, o['force']) if c['action'] == 'rebuild'] if new == cur else []
-        if (new != cur or o['force'] or rebuilt) and not o['no_stop']:
-            if rebuilt:
-                say(f'   同じ版の作り直し（{"・".join(rebuilt)}）を入れます。', f'   same version, rebuilt parts ({", ".join(rebuilt)}): installing them.')
+        # 12/13 0.2.1 #17（本人の決め 案 A）: 利用者が流した更新は，rollback で戻した部品（state の skip）も入れる．skip を見るのは
+        # --check（更新の知らせ）だけ．前は skip と同じ版を飛ばしたので，戻した後に上げ直すと，版の名前が上がった部品だけが古いまま残り，
+        # 版の名前は新しい物になった（GitHub #7．dsh のように版の名前が同じ部品だけ「作り直し」で入った）．同じ版のまま戻した部品
+        # （一覧より古い＝update）があれば，作り直しと同じく止めてから入れる
+        same = [c for c in plan_components(feed.m, state, True) if c['action'] in ('rebuild', 'update')] if new == cur else []
+        rebuilt = [c['id'] for c in same if c['action'] == 'rebuild']
+        back = [c['id'] for c in same if c['action'] == 'update']
+        if back:
+            say(f'   前の版に戻した部品（{"・".join(back)}）を入れ直します。', f'   parts you rolled back ({", ".join(back)}): installing them again.')
+        if rebuilt:
+            say(f'   同じ版の作り直し（{"・".join(rebuilt)}）を入れます。', f'   same version, rebuilt parts ({", ".join(rebuilt)}): installing them.')
+        if (new != cur or o['force'] or same) and not o['no_stop']:
             py = os.path.join(app, 'app', 'python', 'python.exe' if WIN else os.path.join('bin', 'python3'))
             sy = os.path.join(app, 'app', 'launcher', 'sync.py')
             if os.path.isfile(py) and os.path.isfile(sy):
@@ -650,9 +665,9 @@ def main(here, argv):
                         say('     ' + line)
                 except (OSError, subprocess.TimeoutExpired) as e:
                     say(f'     止められませんでした: {e}', f'     could not stop it: {e}')
-        elif new == cur:
-            say('   いまと同じ版です。入っている部品を確かめます（rollback で戻した部品は入れません。入れるときは --force）。',
-                '   same version: checking the installed parts (parts you rolled back stay as they are; use --force to install them).')
+        elif new == cur and not same:
+            say('   いまと同じ版です。入っている部品を確かめます。',
+                '   same version: checking the installed parts.')
         # 5. 入れ替えは包みが流す（この Python は入れた先の app/python のことがあり，動いたままだと配布の道具が
         #    「アプリが動いている」と数えて入れ替えない．11/17 の試しで見つけた）．ここでは流す命令と記録を書いて終わる
         if WIN:

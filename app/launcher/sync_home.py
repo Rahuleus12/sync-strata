@@ -187,7 +187,7 @@ SCHEMA = {
     "lan_api":          ("API を LAN のほかの機器に開く on か off（既定）．on は鍵が要る（無ければ起動のときに作る．sync key show で見る）", _choice("on", "off"), "off"),
     "lan_remote":       ("スマホの接続 off・lan（同じ Wi-Fi）・tailscale", _choice("off", "lan", "tailscale"), "off"),
     # 11/15 app1115 で足した項目（INTERFACE.md の 4 の形に合わせた）
-    "dsh_port":         ("dsh web の待ち受けの番号", _num(1, 65535, True), 3080),
+    "dsh_port":         ("dsh web の待ち受けの番号（auto: 新しく入れた PC は 3089，前から dsh を起こしている PC は 3080．12/14 #18）", _num(1, 65535, True), 3080),
     "relay_port":       ("会話の画面（中継）の待ち受けの番号", _num(1, 65535, True), 3081),
     "proxy_port":       ("会話の中継（session-proxy）の待ち受けの番号", _num(1, 65535, True), 8081),
     "dsh_home":         ("自分で起こす dsh の DSH_HOME（auto: SYNC_HOME\\dsh-home）", str, None),
@@ -252,6 +252,24 @@ def settings_set(name, value):
     return d[name]
 
 
+# 12/14 エンジン 3（0.2.1 #18．本人 OK 00:3x，管理経由）: 本家の dsh（DeepSeek Harness）の `dsh web` の既定は 3080（dsh-web-app の
+# cordis.patch.yml）で，私たちの dsh の既定 3080 と同じ．単体の dsh を入れている PC で，後から起こした方が EADDRINUSE で起きない．
+# 新しく入れた PC（この SYNC_HOME で dsh をまだ起こしたことが無い＝dsh-home に dsh が最初の起動で作る storages・logs が無い．
+# profiles は入れる道具（installer.ps1 の Set-DshProfile・setup.sh）が先に作るので見分けに使えない）だけ，既定を DSH_PORT_NEW にする．
+# dsh を起こしたことのある PC と settings.json に番号を書いた PC は 3080 のまま（変えない）．初めて dsh を起こす時に settings.json に
+# 書くので，dsh が storages を作った後も同じ番号が続く（start_dsh → _keep_new_dsh_port）
+DSH_PORT_OLD = 3080
+DSH_PORT_NEW = 3089
+
+
+def dsh_port_is_new(dsh_home):
+    """dsh の番号の既定に DSH_PORT_NEW を使うか（設定が auto の時だけ呼ぶ）．この dsh_home で dsh が一度でも起きていれば（storages か
+    logs がある）使わない．作者の PC の常駐の dsh に任せる時（SYNC_USE_DSH_TASK=1．その dsh は 3080）も使わない"""
+    if os.environ.get("SYNC_USE_DSH_TASK") == "1":
+        return False
+    return not any(os.path.exists(os.path.join(dsh_home, d)) for d in ("storages", "logs"))
+
+
 def effective(overrides=None):
     """設定ファイル → 引数の上書きの順．auto で PC を調べる項目は None のまま返す（sync_launch.choose が決める）"""
     d = settings_raw()
@@ -263,6 +281,8 @@ def effective(overrides=None):
         out[k] = dflt if d[k] == "auto" else d[k]
     if not out["dsh_home"]:
         out["dsh_home"] = os.path.join(home(), "dsh-home")
+    if d["dsh_port"] == "auto" and dsh_port_is_new(out["dsh_home"]):   # 12/14 #18: 新しく入れた PC だけ dsh の既定を 3080 から外す
+        out["dsh_port"] = DSH_PORT_NEW
     if not out["models_dir"]:
         out["models_dir"] = OS.default_models_dir(home())
     if not out["sessions_dir"]:
@@ -363,12 +383,51 @@ def sessions_room(free, used):
     return max(0.0, free + used - LOW_FREE_GIB)
 
 
+# 0.2.1 #10（12/13 エンジン 3．12/09 のエンジン 2 のレビュー review-prune-e2-1209.md の低 3）: エンジンは会話の控えを
+# 「.＋名前の頭＋.＋16 進＋.tmp」に書いてから名前を替える（conversation_file.cpp 113）．書く途中でエンジンが落ちると，控えと同じ大きさの
+# 書きかけが残り，誰も片付けない（.bin だけを数えるので控えの量に入らず，空きだけが減って .bin が余計に消える）．
+SESSION_TMP_RE = re.compile(r"^\..+\.[0-9a-f]{16}\.tmp$")   # temp_name: "." + the name's head + "." + %016llx + ".tmp"（エンジン 2 の nit）
+SESSION_TMP_MIN_AGE_S = 3600    # これより新しい書きかけは，書いている最中かもしれないので触れない（控え 1 本の書き込みは数秒〜数十秒）
+
+
+def clean_session_tmps(s, say=print, now=None):
+    """控えの置き場の，エンジンの書きかけ（SESSION_TMP_RE）で 1 時間以上古い物を消す．エンジンが待ち受けている間は何もしない
+    （書いている最中の物に触れない．止めた後の sync down と，次の起動の前に片付く）．中継の小さな *.tmp（index.json.tmp など．名前が
+    「.」で始まらない）と控え（*.bin）には触れない．戻り値は (消した数, 消した大きさ GiB)"""
+    try:
+        if listening(s["api_port"]):
+            return 0, 0.0
+        d = sessions_caps(s)["dir"]
+        names = os.listdir(d)
+    except (OSError, KeyError, TypeError, ValueError):
+        return 0, 0.0
+    now = time.time() if now is None else now
+    n, size = 0, 0
+    for f in names:
+        if not SESSION_TMP_RE.match(f):
+            continue
+        p = os.path.join(d, f)
+        try:
+            st = os.stat(p)
+            if not os.path.isfile(p) or now - st.st_mtime < SESSION_TMP_MIN_AGE_S:
+                continue
+            os.remove(p)
+            n += 1
+            size += st.st_size
+        except OSError:
+            pass
+    if n:
+        say(f"  書きかけのまま残った会話のキャッシュを {n} 個（{size / GIB:.1f} GiB）削除しました。")
+    return n, size / GIB
+
+
 def prune_sessions(s, say=print, keep_newest=1):
     """控えの合計が上限を超えていたら古い物（最後に使った時刻の古い順．_sessions_files）から消す．いちばん新しい keep_newest 個は残す
     （エンジンが今使っている会話の控え）．数えるのも消すのも控え（*.bin）だけ（index.json・chat-usage.json などは数えず，消さない）．
     ドライブの空きが少なければ，上限を「空き＋控え−LOW_FREE_GIB」までに下げる（空きが LOW_FREE_GIB に戻る分だけ消す）．
     12/09 エンジン 3: 前はこの時の上限を 0 にしていて，空き 9.56 GiB・控え 10 本 9.96 GiB の日常で，残せた 9.5 GiB を含めて全部を消した
     （12/09 22:24 の sync down --all）．中継の index.json は，中継が起きたときに無いファイルを外す"""
+    clean_session_tmps(s, say)     # 0.2.1 #10: 先に書きかけの残りを消す（空きが戻るので，下の上限が控えを余計に消さない）
     c = sessions_caps(s)
     d, cap = c["dir"], c["cap"]
     if c["low"]:
@@ -647,6 +706,20 @@ def _geometry_key(exe):
     return f"{os.path.normcase(os.path.abspath(exe))}|{size}|{h.hexdigest()[:32]}"
 
 
+def engine_lib_env(exe, lib_dirs=None):
+    """0.2.1 #15（12/13 エンジン 3）: エンジンを直に流す時の環境．serve（server.py の engine_env）と同じく，ライブラリの置き場（既定は
+    exe の bin と，あれば bin/rocm/bin・bin/rocm/lib＝_layout・shape_engine の engine_lib_dirs と同じ並び）を PATH（Windows）か
+    LD_LIBRARY_PATH（Linux）の頭に足す．sync_env.hip_ordinal の strata-device と同じ形"""
+    b = os.path.dirname(os.path.abspath(exe))
+    cand = lib_dirs if lib_dirs else [b, os.path.join(b, "rocm", "bin"), os.path.join(b, "rocm", "lib")]
+    dirs = [d for d in cand if d and os.path.isdir(d)]
+    env = dict(os.environ)
+    var = "PATH" if OS.IS_WIN else "LD_LIBRARY_PATH"
+    if dirs:
+        env[var] = os.pathsep.join(dirs + ([env[var]] if env.get(var) else []))
+    return env
+
+
 def engine_geometry(exe, save=True):
     """12/04 エンジン 3（形の照らし．管理の GO 20:28．本家 terminal/strata_control/shape_engine.py と同じ考え）: エンジンの組みの形．
     `strata --geometry` の答え（Flash-Next＝flash_next，Melc＝q4_lite）．GPU を起こさずに 1 行を出して終わる（エンジン 1 20:29．generate.cpp
@@ -666,8 +739,11 @@ def engine_geometry(exe, save=True):
     if cache.get(key):
         return cache[key]
     try:
+        # 0.2.1 #15（12/13 エンジン 3．エンジン 1 の 12/12 の nit）: serve と同じライブラリの置き場を渡す（Linux の Radeon のエンジンは
+        # bin/rocm/lib の libhipblas が無いと読み込みで落ち，形が None になって照らしが黙って飛んでいた）
         r = subprocess.run([exe, "--geometry"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
-                           stdin=subprocess.DEVNULL, cwd=os.path.dirname(os.path.abspath(exe)), creationflags=0x08000000)
+                           stdin=subprocess.DEVNULL, cwd=os.path.dirname(os.path.abspath(exe)), env=engine_lib_env(exe),
+                           creationflags=0x08000000)
         lines = [x.strip() for x in (r.stdout or "").splitlines() if x.strip()]
         g = lines[-1].split()[0] if r.returncode == 0 and lines else None
     except (OSError, ValueError, subprocess.SubprocessError):
@@ -880,13 +956,55 @@ def spawn(name, cmd, env=None, log=None, port=None, cwd=None):
     out = open(log, "a", encoding="utf-8") if log else subprocess.DEVNULL
     p = subprocess.Popen(cmd, env=env, cwd=cwd, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, creationflags=NO_WINDOW,
                          close_fds=True)
-    remember(name, p.pid, port)
+    try:
+        remember(name, p.pid, port)
+    except Exception:
+        # 12/14 エンジン 3（0.2.1 #18c．GitHub #21・作者の決め 02:13：両方入れる）: 記録（procs.json）に書けなかったら，起こしたばかりの子を
+        # その場で止めてから上げる．前は子が記録なしで残り，次の起動がその番号を「ほかのアプリ」と見て 1 つずつずらしていった
+        _stop_unrecorded(p)
+        raise
     return p
 
 
+def _stop_unrecorded(p):
+    """記録できなかった子（とその子）を止める．起こした直後なので木は自分の物だけ"""
+    try:
+        if OS.IS_WIN:
+            subprocess.run([OS.sys32("taskkill.exe"), "/T", "/F", "/PID", str(p.pid)], capture_output=True, creationflags=NO_WINDOW, timeout=30)
+        else:
+            p.kill()
+        p.wait(timeout=10)
+    except Exception:     # noqa: BLE001  止められなくても元の例外を上げる
+        pass
+
+
+def ensure_run_access(say=print):
+    """12/14 エンジン 3（0.2.1 #18c）: 起動の頭で SYNC_HOME\\run（procs.json・起動の記録・ログインの URL の置き場）を読み書きできるかを見る．
+    できなければ ACL を受け継ぐ形に戻し（持ち主は締め出されていても戻せる），今の利用者の SID で絞り直す．0.2.0 の restrict が %USERNAME%
+    の名前で許して利用者を締め出した家（GitHub #21 の候補 A）の手当て．読み書きできれば True"""
+    run = os.path.join(home(), "run")
+    private = os.path.join(run, "private")      # （エンジン 2 の低 1）apikey が別に restrict する鍵の置き場．ここだけ締め出された家もありうる
+    bad = [d for d in (run, private) if os.path.isdir(d) and not OS.rw_ok(d)]
+    if not bad:
+        return True
+    ok = True
+    for d in bad:
+        OS.reset_acl(d)
+        if not OS.rw_ok(d):
+            ok = False
+            gui_quiet(say, f"  （{os.path.basename(d)} を読み書きできない．ACL を戻しても直らない）")
+            continue
+        tight = restrict(d)          # （小 1）戻り値で文を分ける．False の時は restrict が受け継ぐ形に戻している
+        gui_quiet(say, f"  （{os.path.basename(d)} を読み書きできなかったので，ACL を受け継ぐ形に戻し，" +
+                  ("利用者の SID で絞り直した）" if tight else "絞り直しはできなかった．受け継ぐ ACL のまま）"))
+        ok = ok and OS.rw_ok(d)
+    return ok
+
+
 def restrict(p):
-    """このファイル（やフォルダー）を今の利用者だけが読めるようにする（oscompat）"""
-    OS.restrict(p)
+    """このファイル（やフォルダー）を今の利用者だけが読めるようにする（oscompat）．12/14 #18c: 利用者は SID で指し，付けた後に読み書き
+    できなければ元に戻して False"""
+    return OS.restrict(p)
 
 
 def wait_port(port, secs, proc=None):
@@ -1222,6 +1340,48 @@ def _fit_patch(text, s):
     text = _sync_ctx.fit_patch(text, ctx)   # 11/15 係 C: モデルの出力の上限を文脈の長さの表（sync_ctx.DSH_TABLE）で
     text = _fit_search(text, s)              # 11/16: ウェブ検索（RustXNG）
     text = _fit_chat_ids(text)               # 11/27: 会話の番号（会話を完全に消すとき，その控えも消す）
+    text = _fit_image_budget(text)           # 12/14 0.2.1 #19: 画像の合計の上限（古い画像を外して全部読み直すのを防ぐ）
+    return text
+
+
+# 12/14 エンジン 3（0.2.1 #19．作者の決め 04:1x，管理の伝え）: 同梱の dsh（0.2.0-rc.2 の dsh-llm-pi-ai）は，頼みの画像の合計が
+# base64 で提供元の maxRequestImageBytes（既定 20 MiB．外の API に合わせた値）を超えると，送る前に止め，古い画像から「[image omitted to fit
+# request image limits; …]」の文に替えて送り直す（dsh-compaction-image-offload．既定で入る）．会話の途中が変わるので，エンジンは頭の後ろを全部
+# 読み直す（日常 12/14 03:50 から：22〜28 万トークンを 70〜92 秒，新しい画像が来るたびに）．手元のエンジンに 20 MiB の壁は無いので，提供元
+# strata だけ上限を上げる．値は作者の決め（12/14 04:4x．案 ②，管理の伝え 05:00）の 64 MiB：上げるほど画像の多い会話の頼みごとの
+# 上乗せ（dsh・中継・serve が画像を毎回送り直す．測りで 1 MiB あたり約 0.02 秒）が増えるので，最大約 +0.9 秒/回に抑え，超えた後は案 2（dsh の
+# 継ぎ当て．上限の 1/4 ずつまとめて外す）で読み直しを約 12 枚に 1 回にする．serve の受け口の上限（本文 256 MiB．STRATA_MAX_BODY_MIB）と画像の
+# 覚え（#7 の後：512 枚・1 GiB）に収まる．dsh は 1 枚を 1 MiB 以下に縮めて送る（base64 で 1,398,104 バイト）ので，大きい画像でも 47 枚まで外れない
+# （既定の 20 MiB では 14 枚）
+IMAGE_BUDGET_BYTES = 64 << 20
+
+
+def _fit_image_budget(text):
+    """0.2.1 #19: 提供元 strata（api が openai-completions の物）に maxRequestImageBytes（IMAGE_BUDGET_BYTES）を足す．
+    もう書いてあれば何もしない（何度通しても同じ．利用者が書いた値はそのまま）．塊の見つけ方は _fit_chat_ids と同じ"""
+    lines = text.split("\n")
+    for i, line in enumerate(lines):
+        m = re.match(r"^(\s*)strata:\s*$", line)
+        if not m:
+            continue
+        base = len(m.group(1))
+        j = i + 1
+        while j < len(lines) and (not lines[j].strip() or len(lines[j]) - len(lines[j].lstrip()) > base):
+            j += 1
+        block = lines[i + 1:j]
+        kids = [x for x in block if x.strip() and not x.lstrip().startswith("#")]
+        if not kids:
+            return text
+        ind = len(kids[0]) - len(kids[0].lstrip())
+        own = [x for x in block if x.strip() and len(x) - len(x.lstrip()) == ind]
+        if not any(x.strip().startswith("api:") and "openai-completions" in x for x in own):
+            return text       # 別の作りの提供元（この名前の別の物）には触らない
+        if any(x.strip().startswith("maxRequestImageBytes:") for x in own):
+            return text
+        at = next((k + 1 for k, x in enumerate(block) if x.strip().startswith("baseURL:") and len(x) - len(x.lstrip()) == ind), 0)
+        block[at:at] = [f"{' ' * ind}maxRequestImageBytes: {IMAGE_BUDGET_BYTES}   # 0.2.1 起動の道具: 画像の合計の上限"
+                        "（dsh の既定 20 MiB を超えると古い画像を外し，会話を全部読み直すため）"]
+        return "\n".join(lines[:i + 1] + block + lines[j:])
     return text
 
 
@@ -1393,7 +1553,12 @@ def gui_quiet(say, line):
 
 PORT_NAME = {"api_port": "エンジン", "proxy_port": "会話の中継", "dsh_port": "dsh", "relay_port": "会話の画面の中継"}
 PORT_PROC = {"proxy_port": "proxy", "dsh_port": "dsh", "relay_port": "relay"}
-DEFAULT_PORTS = (8080, 8081, 3080, 3081)
+DEFAULT_PORTS = (8080, 8081, 3080, 3081, DSH_PORT_NEW)   # 12/14 #18: dsh の新しい既定も，ほかの番号の替えの先にしない
+# 12/14 #18: この起動（このプロセス）で ensure_ports が替えた番号 {設定名: (前, 後)}．番号を替えた起動が失敗した時に，
+# 会話の中継・dsh・会話の画面の中継の 3 つを離れた帯（既定＋PORT_BAND_SHIFT）へ移して 1 回だけやり直す（start_dsh）
+PORTS_MOVED = {}
+PORT_BAND_SHIFT = 10000
+DSH_SIDE_KEYS = ("proxy_port", "dsh_port", "relay_port")
 
 
 def strata_health(port, timeout=2):
@@ -1474,6 +1639,7 @@ def ensure_ports(s, say=print, persist=True):
         taken.add(n)
         s[k] = n
         changed[k] = n
+        PORTS_MOVED[k] = (p, n)      # 12/14 #18
         say(f"  ポート {p}（{PORT_NAME[k]}）は使用中のため、{n} を使います。" if not dup
             else f"  ポート {p}（{PORT_NAME[k]}）が重なっているため、{n} を使います。")
     if persist:
@@ -1500,7 +1666,152 @@ def dsh_ctx_restart_needed(rec_ctx, want_ctx):
     return was != now
 
 
+# ------------------------------------------------------------------ 12/14 エンジン 3（0.2.1 #18．本人 OK 00:3x，管理経由）
+# X の利用者の報告（0.2.0 を新しく入れ，8081 がふさがっていて 8082 に替わった後，枠に「起動の途中で止まりました。」．番号を大きく
+# ずらすと起きた）: 枠はその文を，起動の道具が Python のエラーで落ちた時に出す（main.rs 640 行）ので，どこで止まったか分からなかった．
+# (1) start_dsh の中の思わぬエラーを捕まえ，どの部品のどの番号で止まったかを窓に 1 文で出す（Traceback は run\up-window.log へ）．
+# (2) この起動で番号を替えていて start_dsh が失敗した時は，3 つ（会話の中継・dsh・会話の画面の中継）を離れた帯へ移して 1 回だけやり直す
+#     （利用者が手でした「大きくずらす」の形）．中継（ほかの 3 つも）が起動の仕事の親の時（画面からの切り替え）は止められないので，やり直さない
+import traceback      # noqa: E402
+_DSH_STAGE = None     # いま起こしている部品の設定名（PORT_NAME の鍵）．None は部品を起こす前の準備
+_BAND_TRIED = False   # 離れた帯でのやり直しは 1 つの起動（プロセス）で 1 回だけ
+
+
+def _stage(key):
+    global _DSH_STAGE
+    _DSH_STAGE = key
+
+
+def _window_log(text):
+    """起動の記録（run\\up-window.log）に，窓の有無によらず書く（Traceback を標準エラーに出すと，枠が「起動の途中で止まりました。」にする）"""
+    try:
+        with open(path("run", "up-window.log"), "a", encoding="utf-8") as f:
+            for line in str(text).rstrip().splitlines():
+                f.write(time.strftime("%H:%M:%S ") + line + "\n")
+    except OSError:
+        pass
+
+
+def _mask_profile(text):
+    """（エンジン 2 の小 3）%USERPROFILE% の頭（C:\\Users\\<名>）を伏せる．標準エラーの行は shell.log に入り，公開の issue に貼られうる"""
+    prof = os.environ.get("USERPROFILE") or ""
+    if len(prof) < 4:
+        return text
+    for v in {prof, prof.replace("\\", "/"), prof.replace("\\", "\\\\")}:
+        text = re.sub(re.escape(v), "%USERPROFILE%", text, flags=re.IGNORECASE)
+    return text
+
+
+def dsh_stopped_text(s, key):
+    """思わぬエラーで止まった時の窓の 1 文"""
+    if key in PORT_NAME:
+        return f"{PORT_NAME[key]}（ポート {s.get(key)}）の起動中に止まりました。"
+    return "会話の画面の起動の準備中に止まりました。"
+
+
+def _start_dsh_guarded(s, say):
+    """_start_dsh_once を呼び，思わぬエラーは 1 文にして False を返す（DSH_ERROR にも同じ文）"""
+    global DSH_ERROR
+    _stage(None)
+    try:
+        return _start_dsh_once(s, say)
+    except Exception as e:      # noqa: BLE001  ここで落ちると枠は理由の無い「起動の途中で止まりました。」しか出せない
+        key = _DSH_STAGE
+        DSH_ERROR = dsh_stopped_text(s, key)
+        _window_log("start_dsh で思わぬエラー（" + (f"{key} {s.get(key)}" if key else "準備") + "）:\n" + traceback.format_exc())
+        # 12/14 #18c: up-window.log に書けない時（run の締め出し）も訳が残るよう，標準エラーに 1 行（枠の shell.log の「標準エラーの最後」に
+        # 入る）．"Traceback" の語は入れない（入れると枠が「起動の途中で止まりました。」にする．main.rs 639 行）
+        try:
+            # 伏せてから切る（切れ目にかかった道の頭を残さない．エンジン 2 の小 02:23）
+            sys.stderr.write(_mask_profile(f"start_dsh: {type(e).__name__}: {' '.join(str(e).split())}")[:320].replace("Traceback", "trace back")
+                             + "\n")
+            sys.stderr.flush()
+        except Exception:     # noqa: BLE001
+            pass
+        say("  " + DSH_ERROR)
+        gui_quiet(say, f"  （{type(e).__name__}: {str(e)[:160]}．詳しくは {path('run', 'up-window.log')}）")
+        return False
+
+
+def _is_my_ancestor(name):
+    """記録した name（自分で起こして生きている物）が，このプロセスの親・祖先か"""
+    r = procs().get(name)
+    if not r or not alive(name):
+        return False
+    try:
+        parent = dict(OS.proc_pairs())
+    except Exception:     # noqa: BLE001  読めなければ親かもしれない側に倒す（止めない）
+        return True
+    cur, seen = os.getpid(), set()
+    while cur and cur not in seen:
+        seen.add(cur)
+        cur = parent.get(cur)
+        if cur == r["pid"]:
+            return True
+    return False
+
+
+def _band_retry(s, say):
+    """3 つを離れた帯へ移して，もう 1 回 _start_dsh_guarded を呼ぶ．移さない時は None"""
+    global _BAND_TRIED
+    if _BAND_TRIED or os.environ.get("SYNC_USE_DSH_TASK") == "1" or not any(k in PORTS_MOVED for k in DSH_SIDE_KEYS):
+        return None
+    # 今この起動を起こすのは中継（SYNC_LAUNCHER を渡すのは中継だけ）．ほかの 3 つも見る（安い．エンジン 2 の照らしの小）
+    parents = [n for n in ("relay", "dsh", "dsh-node", "proxy") if _is_my_ancestor(n)]
+    if parents:
+        gui_quiet(say, f"  （自分で起こした {'・'.join(parents)} がこの起動の親なので，番号を移してのやり直しはしない）")
+        return None
+    _BAND_TRIED = True
+    # 前の試しで自分が起こした物を止める（記録の生まれた時刻が合う物だけ．中継・dsh は新しい番号を環境で受け取るので起こし直しが要る）
+    old = {k: int(s[k]) for k in DSH_SIDE_KEYS}
+    stopped = [n for n in ("dsh-node", "dsh", "relay", "proxy") if alive(n) and stop(n)]
+    for k, n in (("dsh_port", "dsh"), ("relay_port", "relay"), ("proxy_port", "proxy")):
+        if n in stopped:
+            t0 = time.time()
+            while listening(old[k]) and time.time() - t0 < 15:
+                time.sleep(0.3)
+    taken = {int(s[k]) for k in PORT_KEYS}
+    for k in DSH_SIDE_KEYS:
+        base = (DSH_PORT_NEW if k == "dsh_port" else SCHEMA[k][2]) + PORT_BAND_SHIFT
+        n = pick_port(base - 1, taken)
+        taken.add(n)
+        s[k] = n
+        PORTS_MOVED[k] = (old[k], n)
+        try:
+            settings_set(k, str(n))
+        except (OSError, ValueError, KeyError):
+            pass
+    say(f"  ポートを離れた番号（{'・'.join(str(s[k]) for k in DSH_SIDE_KEYS)}）に替えて、もう一度起動します。")
+    gui_quiet(say, "  （前: " + "・".join(f"{k} {old[k]}" for k in DSH_SIDE_KEYS) + (f"．止めた物: {'・'.join(stopped)}" if stopped else "") + "）")
+    return _start_dsh_guarded(s, say)
+
+
+def _keep_new_dsh_port(s):
+    """dsh の番号が auto で新しい既定（DSH_PORT_NEW）の時，settings.json に書く（dsh-home ができた後も同じ番号のまま．#18）"""
+    if int(s.get("dsh_port") or 0) != DSH_PORT_NEW or settings_raw().get("dsh_port") != "auto":
+        return
+    try:
+        settings_set("dsh_port", str(DSH_PORT_NEW))
+    except (OSError, ValueError, KeyError):
+        pass
+
+
 def start_dsh(s, say=print):
+    """3 つ（会話の中継・dsh・会話の画面の中継）を起こす．中身は _start_dsh_once．12/14 #18: 思わぬエラーは 1 文にし，この起動で
+    番号を替えていて失敗した時は，離れた帯で 1 回だけやり直す"""
+    ok = _start_dsh_guarded(s, say)
+    if ok:
+        return True
+    try:
+        again = _band_retry(s, say)
+    except Exception:     # noqa: BLE001  （エンジン 2 の照らしの低 2）やり直しの用意（止める・番号を選ぶ）の例外も標準エラーに出さない．
+        # 窓の最後の行は 1 回目の失敗の 1 文のまま（DSH_ERROR も）
+        _window_log("離れた帯でのやり直しの用意で思わぬエラー:\n" + traceback.format_exc())
+        return False
+    return False if again is None else again
+
+
+def _start_dsh_once(s, say=print):
     """3 つを順に起こす（自分で起こして動いている物はそのまま）．
     11/16 本人の実機チェック: 既定では必ず自分の dsh を起こす．作者の PC の常駐（タスク DshAutoStart）に任せるのは，明示の旗
     SYNC_USE_DSH_TASK=1 のときだけ（前は既定の番号ならタスクに任せて 150 秒待ち，タスクを止めていると起きずに失敗した）．
@@ -1508,6 +1819,7 @@ def start_dsh(s, say=print):
     global DSH_ERROR
     DSH_ERROR = None
     ensure_ports(s, say)      # 11/18 W12: ふさがっている番号は空いている番号に替えて続ける（s を書き換える）
+    _keep_new_dsh_port(s)     # 12/14 #18
     ports = {"proxy": s["proxy_port"], "dsh": s["dsh_port"], "relay": s["relay_port"]}
     use_task = os.environ.get("SYNC_USE_DSH_TASK") == "1"
     if not use_task:
@@ -1520,6 +1832,7 @@ def start_dsh(s, say=print):
         # 11/26（レビュー #6）: 自分で起こした dsh でも，守りの印が無ければ（0.1.4 のときに起こして残っていた物など）起こし直す
         # 12/04 エンジン 3（長文脈の型）: 長い文脈（100 万語）と普通の長さを行き来する時も，dsh の文脈の窓と要約の始まりを合わせるため起こし直す
         # （dsh は起こした時の窓のまま．普通の長さどうしの変更は前と同じく起こし直さない）
+        _stage("dsh_port")        # 12/14 #18
         _rec = procs().get("dsh") or {}
         _ctx_change = alive("dsh") and dsh_ctx_restart_needed(_rec.get("ctx"), s.get("context"))
         if _ctx_change:
@@ -1550,6 +1863,7 @@ def start_dsh(s, say=print):
         while time.time() - t0 < 150 and not dsh_up(s):
             time.sleep(2)
         return dsh_up(s)
+    _stage(None)              # 12/14 #18: 部品を起こす前の準備（node・鍵）
     node = node_exe()
     env = dict(os.environ)
     env.pop("ELECTRON_RUN_AS_NODE", None)
@@ -1559,6 +1873,7 @@ def start_dsh(s, say=print):
         if _k:
             env["STRATA_API_KEY"] = _k
     logs = os.path.dirname(path("logs", "x"))
+    _stage("proxy_port")      # 12/14 #18
     if not listening(s["proxy_port"]):
         prune_sessions(s, say)                    # 11/16: 起こす前に古い控えを消す
         caps = sessions_caps(s)
@@ -1580,6 +1895,7 @@ def start_dsh(s, say=print):
             say("  会話の中継を起動できませんでした。")
             gui_quiet(say, f"  （{s['proxy_port']}．記録: {os.path.join(logs, 'session-proxy.out')}）")
             return False
+    _stage("dsh_port")        # 12/14 #18
     if not listening(s["dsh_port"]):
         prepare_dsh_home(s, say)
         dsh_guard(s, node, say)       # 12/07 エンジン 3（m1207-dsh-guard）: 起動のたびに止まる原因の物だけを先に移す
@@ -1618,6 +1934,7 @@ def start_dsh(s, say=print):
             return False
     if alive("dsh"):
         ensure_workspace(s, say)      # 11/15 夜: 初回は作業フォルダーが無く送れなかった（本物の通しで見つかった）
+    _stage("relay_port")      # 12/14 #18
     if not listening(s["relay_port"]):
         e = dict(env, DSH_MOBILE_PORT=str(s["relay_port"]), DSH_PORT=str(s["dsh_port"]), STRATA_URL=f"http://127.0.0.1:{s['api_port']}",
                  SYNC_LAUNCHER=os.path.join(HERE, "sync.py"), SYNC_PYTHON=sys.executable, SYNC_HOME=home(),

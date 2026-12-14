@@ -77,6 +77,12 @@ RULES = [
     (r"ポート (\d+)（会話の中継）がほかのアプリに使われています。", r"Port \1 (chat proxy) is used by another app."),
     (r"ポート (\d+)（dsh）がほかのアプリに使われています。", r"Port \1 (dsh) is used by another app."),
     (r"ポート (\d+)（会話の画面の中継）がほかのアプリに使われています。", r"Port \1 (chat screen relay) is used by another app."),
+    # 12/14 #18: start_dsh の思わぬエラーの 1 文と，離れた帯でのやり直し
+    (r"会話の中継（ポート (\d+)）の起動中に止まりました。", r"The chat proxy (port \1) stopped while starting."),
+    (r"dsh（ポート (\d+)）の起動中に止まりました。", r"dsh (port \1) stopped while starting."),
+    (r"会話の画面の中継（ポート (\d+)）の起動中に止まりました。", r"The chat screen relay (port \1) stopped while starting."),
+    (r"会話の画面の起動の準備中に止まりました。", r"Stopped while getting the chat screen ready."),
+    (r"ポートを離れた番号（(\d+)・(\d+)・(\d+)）に替えて、もう一度起動します。", r"Moving the ports to distant numbers (\1, \2, \3) and starting again."),
     (r"ほかの機器から使うための API の鍵を作りました。鍵は PC で sync key show と入力すると見られます。",
      r"Made an API key for use from other devices. Type sync key show on the PC to see it."),
     (r"（ほかの機器では Authorization: Bearer <鍵> に入れます）", r"(On other devices, put it in Authorization: Bearer <key>)"),
@@ -119,8 +125,10 @@ RULES = [
     (r"（番号 (\d+)）", r"(port \1)"),
     (r"ヒント：RAM が 32 GB 以下の PC では、スマホやタブレットから会話の画面を開くと速くなります。",
      r"Tip: on a PC with 32 GB of RAM or less, opening the chat screen from a phone or tablet is faster."),
-    (r"メモリを空けています（10〜30 秒）。アプリは閉じません。", r"Freeing memory (10-30 s). No app is closed."),
+    (r"メモリを空けています（10〜30 秒）。アプリは閉じません。", r"Freeing memory (10-30 s). No app is closed."),     # 0.2.0 までの文（古い記録の英語）
+    (r"メモリを空けています。アプリは閉じません。", r"Freeing memory. No app is closed."),     # 12/13 0.2.1（本人 OK）
     (r"古い会話のキャッシュを (\d+) 個削除しました。", r"Deleted \1 old chat caches."),
+    (r"書きかけのまま残った会話のキャッシュを (\d+) 個（([\d.]+) GiB）削除しました。", r"Deleted \1 unfinished chat cache files (\2 GiB)."),   # 0.2.1 #10
     (r"ウェブ検索の部品を入れ直します。", r"Reinstalling the web search part."),
     (r"ウェブ検索は今は使えません（配布元が停止中）。会話はふつうに使えます。", r"Web search is not available now (its source is offline). Chats work as usual."),
     (r"会話の画面の安全設定を書き込めないため、起動を中止しました。", r"Could not write the chat screen's safety settings, so the start was stopped."),
@@ -284,6 +292,13 @@ RULES = [
      r"\1(dsh's compaction component (\2) could not be loaded, so dsh starts with its own compaction: \3)"),
     # sync.py
     (r"止まっています（sync up で起こす）", r"Stopped (start with: sync up)"),
+    # 0.2.1 #5: the three long-context refusals (the start's lines and sync status)
+    (r"長い文脈（100 万トークン）は Melc-L だけです。このモデルは普通の長さで起動します。", r"Long context (1M tokens) is for Melc-L only. This model starts with the normal length."),
+    (r"長い文脈（100 万トークン）には RAM が (\d+) GB 以上要ります（この PC は ([\d.]+) GB）。普通の長さで起動します。",
+     r"Long context (1M tokens) needs \1 GB of RAM or more (this PC has \2 GB). It starts with the normal length."),
+    (r"長い文脈（100 万トークン）に要る RAM と VRAM を取れないので、普通の長さで起動します。", r"Not enough RAM and VRAM for long context (1M tokens), so it starts with the normal length."),
+    (r"止まっています: エンジンが落ちました（窓口 (\S+) は動いています．次の頼みで起き直さない時は sync down と sync up で起こし直す）",
+     r"Stopped: the engine ended (the server at \1 is up; if the next request does not start it again, run sync down and sync up)"),   # 0.2.1 #3
     (r"動いています: (\S+)  モデル (\S+)  画像 (可|不可)  鍵 (あり|なし)", r"Running: \1  model \2  images \3  key \4"),
     (r"エンジンを止めました．", r"Engine stopped."),
     (r"エンジンを止められませんでした（(.+)）", r"Could not stop the engine (\1)"),
@@ -295,6 +310,12 @@ RULES = [
     (r"Python（openai の部品）の例:", r"Python (openai package) example:"),
     (r"勧める pack: (.+)", r"Recommended model: \1"),
     (r"RAM (\S+) GiB（空き (\S+) GiB）／GPU (.+)（VRAM の空き (\S+) MiB，画面 (.+)）", r"RAM \1 GiB (\2 GiB free) / GPU \3 (VRAM free \4 MiB, display \5)"),
+    # 0.2.1 #16 (the author's decision 12/13 20:27 through the manager: add a GPU-unknown line): sync doctor's GPU line when the GPU has no name or none was found
+    (r"RAM (\S+) GiB（空き (\S+) GiB）／GPU 不明$", r"RAM \1 GiB (\2 GiB free) / GPU unknown"),
+    (r"RAM (\S+) GiB（空き (\S+) GiB）／GPU 不明（VRAM (\S+) GiB，空きの見込み (\S+) MiB．Radeon は空きを読めないので見込み）", r"RAM \1 GiB (\2 GiB free) / GPU unknown (VRAM \3 GiB, about \4 MiB free; estimated: a Radeon's free VRAM cannot be read)"),
+    (r"RAM (\S+) GiB（空き (\S+) GiB）／GPU 不明（VRAM 不明．Radeon は空きを読めないので見込み）", r"RAM \1 GiB (\2 GiB free) / GPU unknown (VRAM unknown; estimated: a Radeon's free VRAM cannot be read)"),
+    (r"RAM (\S+) GiB（空き (\S+) GiB）／GPU (.+?)（VRAM (\S+) GiB，空きの見込み (\S+) MiB．Radeon は空きを読めないので見込み）", r"RAM \1 GiB (\2 GiB free) / GPU \3 (VRAM \4 GiB, about \5 MiB free; estimated: a Radeon's free VRAM cannot be read)"),
+    (r"RAM (\S+) GiB（空き (\S+) GiB）／GPU (.+?)（VRAM 不明．Radeon は空きを読めないので見込み）", r"RAM \1 GiB (\2 GiB free) / GPU \3 (VRAM unknown; estimated: a Radeon's free VRAM cannot be read)"),
     (r"(\S+) = (.+)（次の起動から効きます）", r"\1 = \2 (takes effect from the next start)"),
     (r"使い方: sync settings get \[--json\] ／ sync settings set <名前> <値\|auto>", r"Usage: sync settings get [--json] / sync settings set <name> <value|auto>"),
     # 11/23 C4（本人の決定 17:2x の日本語から訳した．訳の文は本人がまだ見ていない）: sync settings get の pcie_mode の行

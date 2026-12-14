@@ -89,9 +89,18 @@ const Setup = (() => {
         // not set = the default, off (the launcher's settings_raw gives "auto" for a key not set, older files have none)
         if (cur.settings.long_context == null || cur.settings.long_context === "auto") cur.settings.long_context = "off";
         if (cur.settings.long_sessions == null || cur.settings.long_sessions === "auto") cur.settings.long_sessions = "off";
+        // 0.2.1 #5 (12/13 engine 3): the setting is on but the last start did not use long context - say why (the launcher's
+        // long_context_note: code ram / fit / shape and the numbers; before, only one line of the start's log said it)
+        const lcn = cur.long_context_note;
+        const lcr = cur.settings.long_context === "on" && lcn && lcn.refused;
+        const lcNote = !lcr ? [] : [h("div", { class: "set-note small fit-warn" },
+          lcr.code === "ram" ? tr("Long context was not used at the last start. It needs {0} GB of RAM or more (this PC has {1} GB).", [I18n.num(lcr.need_gb), I18n.num(lcr.have_gb)])
+            : lcr.code === "shape" ? tr("Long context was not used at the last start. It works with {0} only.", [shapeNames.join("・")])
+              : tr("Long context was not used at the last start. Not enough RAM and VRAM."))];
         body.append(
           choice(tr("Long context (1M tokens, {0} only)", [shapeNames.join("・")]), "long_context", [["off", tr("Leave alone")], ["on", tr("Use")]],
             tr("With Use, Strata starts more slowly and uses about 8 GiB more RAM.")),
+          ...lcNote,
           choice(tr("Long conversations (over 262,144 tokens)"), "long_sessions", [["off", tr("Do not keep")], ["one", tr("Keep one")]],
             tr("A long conversation's cache is about 10 GB.")));
       }

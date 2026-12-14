@@ -216,18 +216,79 @@ def cpu_flags():
     return "avx2" in fl, "avx512f" in fl
 
 
-def restrict(p):
-    """このファイル（やフォルダー）を今の利用者だけが読めるようにする"""
+_SID = []
+
+
+def sys32(exe):
+    """Windows の System32 の道具の道（名前だけで起こすと，同梱の python の置き場と今のフォルダーが先に探される．12/14 エンジン 2 の小 2）"""
+    return os.path.join(os.environ.get("SystemRoot") or r"C:\Windows", "System32", exe)
+
+
+def current_sid():
+    """今のプロセスの利用者の SID（"S-1-5-21-…"）．Windows 以外・読めない時は None．
+    12/14 エンジン 3（0.2.1 #18c．GitHub #21・作者の決め 02:13：両方入れる）: restrict は前は %USERNAME% の名前で許していた．名前が利用者で
+    ない物に当たると（例：利用者名が PC の名前と同じ → PC〈ドメイン〉の SID に許しが付く．12/14 にこの PC で確かめた），継承を外した
+    フォルダーに利用者が入れなくなり，procs.json を読めず書けず，起動が毎回落ちた．名前でなく SID で許す"""
+    if not IS_WIN:
+        return None
+    if _SID:
+        return _SID[0]
+    try:
+        r = subprocess.run([sys32("whoami.exe"), "/user", "/fo", "csv", "/nh"], capture_output=True, timeout=15, creationflags=0x08000000)
+        last = r.stdout.decode("ascii", "replace").strip().splitlines()[-1]
+        sid = last.rsplit(",", 1)[-1].strip().strip('"')
+    except (OSError, subprocess.SubprocessError, IndexError):
+        return None
+    if not sid.startswith("S-1-"):
+        return None
+    _SID.append(sid)
+    return sid
+
+
+def rw_ok(p):
+    """今の利用者が p（フォルダーかファイル）を読み書きできるか（中身は変えない．フォルダーは小さな印を作って消す）"""
+    try:
+        if os.path.isdir(p):
+            os.listdir(p)
+            t = os.path.join(p, f".rw-check-{os.getpid()}")
+            with open(t, "w") as f:
+                f.write("x")
+            os.remove(t)
+        else:
+            with open(p, "rb") as f:
+                f.read(1)
+            with open(p, "ab"):
+                pass
+        return True
+    except OSError:
+        return False
+
+
+def reset_acl(p):
+    """p とその下の ACL を，上のフォルダーから受け継ぐ形に戻す（持ち主は締め出されていても ACL を書き直せる）"""
     if IS_WIN:
-        user = os.environ.get("USERNAME")
-        if user:
-            subprocess.run(["icacls", p, "/inheritance:r", "/grant:r", f"{user}:(OI)(CI)F" if os.path.isdir(p) else f"{user}:F"],
+        subprocess.run([sys32("icacls.exe"), p, "/reset", "/T", "/C", "/Q"], capture_output=True, creationflags=0x08000000)
+
+
+def restrict(p):
+    """このファイル（やフォルダー）を今の利用者だけが読めるようにする．付けた後に読み書きを確かめ，できなければ元の
+    （受け継ぐ）形に戻して False を返す（12/14 #18c．利用者は SID で指す．SID が読めない時だけ前と同じ %USERNAME%）"""
+    if IS_WIN:
+        sid = current_sid()
+        who = f"*{sid}" if sid else os.environ.get("USERNAME")
+        if not who:
+            return False
+        r = subprocess.run([sys32("icacls.exe"), p, "/inheritance:r", "/grant:r", f"{who}:(OI)(CI)F" if os.path.isdir(p) else f"{who}:F"],
                            capture_output=True, creationflags=0x08000000)
-    else:
-        try:
-            os.chmod(p, 0o700 if os.path.isdir(p) else 0o600)
-        except OSError:
-            pass
+        if not rw_ok(p):
+            reset_acl(p)
+            return False
+        return r.returncode == 0
+    try:
+        os.chmod(p, 0o700 if os.path.isdir(p) else 0o600)
+        return True
+    except OSError:
+        return False
 
 
 def open_url(url):

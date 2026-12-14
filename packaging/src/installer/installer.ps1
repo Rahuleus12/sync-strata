@@ -25,7 +25,7 @@ param(
     [switch]$NoShortcuts,   # アイコンを作らない
     [switch]$NoModelSearch, # モデルの置き場を探さない
     [switch]$Full,          # 入っている部品の全ファイルの sha256 を計り直す（既定は大きさか時刻が変わった物だけ）
-    [switch]$Force,         # rollback で戻した版も，もう一度入れる
+    [switch]$Force,         # 12/13 #17 から使わない（戻した版も入れるのが既定．前の版の更新の道具が渡すので受ける）
     [switch]$Yes,           # uninstall で聞かない（-RemoveData が無ければモデルと SYNC_HOME は残す）
     [switch]$RemoveData,    # uninstall でモデルと SYNC_HOME も消す
     [string]$Report         # 結果を JSON でこのファイルに書く（試し用）
@@ -187,6 +187,8 @@ function Get-Archive($feed, $c) {
     } else {
         $p = [IO.Path]::GetFullPath((Join-Path $feed.base ($rel -replace '/', '\')))
         if (-not $p.StartsWith($feed.base, [StringComparison]::OrdinalIgnoreCase)) { throw "一覧が置き場の外のファイルを指している: $rel" }
+        # 0.2.1 #9（12/13 エンジン 3）: 公開のリリースと同じ平らな並び（make_release の置き場．components\ の段が無い）は，一覧の隣に名前だけで置いた zip
+        if (-not (Test-Path -LiteralPath $p)) { $flat = Join-Path $feed.base ([IO.Path]::GetFileName($rel)); if (Test-Path -LiteralPath $flat -PathType Leaf) { $p = $flat } }
         if (-not (Test-Path -LiteralPath $p)) {
             # 11/16 S2: 手で落とした部品の zip を setup の隣（展開したフォルダーか，その 1 つ上）に置けば，それを使う（ネットに出られない人・取りこぼし）
             foreach ($dd in @($script:DistRoot, $(if ($script:DistRoot) { Split-Path -Parent $script:DistRoot }))) {
@@ -268,7 +270,10 @@ function Get-Plan($c, $have) {
     $cmp = Compare-Version $have.version ([string]$c.version)
     if ($cmp -gt 0) { return @('skip', ('入っている {0} の方が新しい' -f $have.version)) }
     if ($cmp -lt 0) {
-        if ((Get-Prop $State.skip $id) -eq $c.version -and -not $Force) { return @('skip', ('{0} は戻した版なので入れない（-Force で入れる）' -f $c.version)) }
+        # 12/13 0.2.1 #17（本人の決め 案 A）: rollback で戻した版（state の skip）も入れる．setup・update は利用者が流す物なので，戻した後に
+        # 上げ直すと全部が新しい版になる（前は skip と同じ版を飛ばし，版の名前が上がった部品だけが古いまま残った．GitHub #7）．
+        # skip を見るのは更新の知らせ（update_core の --check）だけ
+        if ((Get-Prop $State.skip $id) -eq $c.version) { return @('install', ('{0} → {1}（前の版に戻していた部品を入れ直す）' -f $have.version, $c.version)) }
         return @('install', ('{0} → {1}' -f $have.version, $c.version))
     }
     if ($have.files_sha256 -ne $c.files_sha256) { return @('install', ('同じ版 {0} の作り直し' -f $c.version)) }
@@ -424,6 +429,7 @@ function Sync-Components($feed, [bool]$isUpdate, [bool]$variants = $false) {
                 $changed += $id; Set-Prop $from $id $x.have.version; Set-Prop $to $id ([string]$c.version)
             }
             Set-Prop $State.components $id ([pscustomobject]@{ version = [string]$c.version; files_sha256 = [string]$c.files_sha256; sha256 = [string]$c.sha256; at = (Get-Date).ToString('s') })
+            if ([string](Get-Prop $State.skip $id) -eq [string]$c.version) { [void]$State.skip.PSObject.Properties.Remove($id) }   # 12/13 #17: 入れ直した版は，もう戻した版ではない
             $tag = @{ install = '入れた'; repair = '直した' }[$x.action]
             $rec.install_s = [Math]::Round($sw.Elapsed.TotalSeconds, 2)
             Add-Result $tag ('{0} {1}（{2}．{3:N0} ファイル {4}．{5:N1} 秒）' -f $id, $c.version, $x.why, [int]$c.files, (Fmt-MB ([double]$c.installed_bytes)), $sw.Elapsed.TotalSeconds)
@@ -442,7 +448,8 @@ function Sync-Components($feed, [bool]$isUpdate, [bool]$variants = $false) {
             foreach ($cid in $changed) { Set-Prop $lu.from $cid (Get-Prop $from $cid); Set-Prop $lu.to $cid (Get-Prop $to $cid) }
             $lu.ids = @(@($lu.ids) + @($changed) | Select-Object -Unique)
         } else {
-            $lu = [pscustomobject]@{ at = (Get-Date).ToString('s'); ids = $changed; from = $from; to = $to; command = $Command }
+            # 12/13 #17: release_from＝入れ替える前の版の名前（rollback が全部戻せた時に state の release をこれに戻す）
+            $lu = [pscustomobject]@{ at = (Get-Date).ToString('s'); ids = $changed; from = $from; to = $to; command = $Command; release_from = [string]$State.release }
         }
         $script:RunLastUpdate = $lu
         $State.last_update = $lu
@@ -723,7 +730,7 @@ try {
                 $script:EngineVariant = Get-EngineVariant
                 if ($script:EngineVariant -and $script:ExitCode -ne 7) { Sync-Components $feed $false $true }
                 elseif (-not $script:EngineVariant) { Add-Result '飛ばした' 'エンジン（この PC の GPU に合う物が無い．下の「対応外」を見る）' }
-                if (-not $script:ExitCode) { $State.release = [string]$feed.m.release }     # 12/01: 途中で失敗した回は，版の名前を新しくしない
+                if (-not $script:ExitCode) { $State.release = [string]$feed.m.release; [void]$State.PSObject.Properties.Remove('rolled_back') }     # 12/01: 途中で失敗した回は，版の名前を新しくしない．12/13 #17: 入れ直したら「戻した版」の印も消す
                 if ($script:ExitCode -ne 7) {
                     Set-Stubs
                     $State.feed = Get-Prop $feed.m 'update_feed' ''
@@ -754,7 +761,7 @@ try {
             Sync-Components $feed $true
             $script:EngineVariant = Get-EngineVariant
             if ($script:ExitCode -ne 7 -and (Resolve-EngineVariant $feed)) { Sync-Components $feed $true $true }   # 12/04: 飛ばす時は言う
-            if (-not $script:ExitCode) { $State.release = [string]$feed.m.release }     # 12/01: 途中で失敗した回は，版の名前を新しくしない
+            if (-not $script:ExitCode) { $State.release = [string]$feed.m.release; [void]$State.PSObject.Properties.Remove('rolled_back') }     # 12/01: 途中で失敗した回は，版の名前を新しくしない．12/13 #17: 入れ直したら「戻した版」の印も消す
             if ($script:RunLastUpdate) {
                 Set-Prop $script:RunLastUpdate 'release' ([string]$feed.m.release)
                 Set-Prop $script:RunLastUpdate 'incomplete' ([bool]$script:ExitCode)
@@ -793,9 +800,16 @@ try {
                 Set-Prop $State.prev $id ([pscustomobject]@{ version = $now.version; files_sha256 = $now.files_sha256 })
                 Set-Prop $State.components $id ([pscustomobject]@{ version = $t.version; files_sha256 = $t.files_sha256; at = (Get-Date).ToString('s') })
                 [void]$Comps.Add([pscustomobject]@{ id = $id; action = 'rollback'; from = $now.version; to = $t.version; install_s = [Math]::Round($sw.Elapsed.TotalSeconds, 2) })
-                Add-Result '戻した' ('{0} {1} → {2}（{3:N1} 秒．{1} は次の update でも入れない．入れるときは update -Force）' -f $id, $now.version, $t.version, $sw.Elapsed.TotalSeconds)
+                Add-Result '戻した' ('{0} {1} → {2}（{3:N1} 秒．{1} は更新の知らせに出さない．入れ直すときは更新を流す）' -f $id, $now.version, $t.version, $sw.Elapsed.TotalSeconds)
             }
-            if ($notBack.Count) { $lu.ids = @($notBack); Set-Prop $lu 'incomplete' $false; $State.last_update = $lu } else { $State.last_update = $null }
+            if ($notBack.Count) { $lu.ids = @($notBack); Set-Prop $lu 'incomplete' $false; $State.last_update = $lu } else {
+                $State.last_update = $null
+                # 12/13 #17（管理の判断 22:5x．作者の決め（0.2.1 で直す）の内）: 全部戻せた時は版の名前も前の版に戻す（前は新しい版の名前のままで，
+                # アプリの版の表示が中身と違った．GitHub #7）．戻した版の名前は rolled_back に残し，更新の知らせ（update_core の --check）は
+                # その版を出さない．前の版の名前が記録に無い（12/13 より前の update の記録）時は，前のとおり名前を変えない
+                $from = [string](Get-Prop $lu 'release_from' '')
+                if ($from) { Set-Prop $State 'rolled_back' ([string]$State.release); $State.release = $from }
+            }
             Remove-StageDir
             Write-JsonFile $State $StatePath
         }

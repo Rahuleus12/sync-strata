@@ -16,7 +16,7 @@ Sync-Strata は、自分の PC の GPU で動くローカルの LLM のアプリ
 
 ## 2. 導入（初回・修復・別の PC への導入は同じ手順）
 
-1. 落とした zip を展開する（例: `~/Downloads/SyncStrata-0.2.0-linux/`）。
+1. 落とした zip を展開する（例: `~/Downloads/SyncStrata-0.2.1-linux/`）。
 2. 端末でそのフォルダーに入り `./setup.sh`（実行できないときは `sh setup.sh`）。`./setup.sh --help` で使い方。
    - すでに入っている物を調べ、**足りない物・古い物・壊れた物だけ**を入れます。何度流しても同じ結果になります。
    - アプリは `~/.local/share/SyncStrata` に、設定と会話は `~/.config/SyncStrata` に入ります。別の場所にするときは `./setup.sh --app-dir ~/apps/SyncStrata`。
@@ -34,7 +34,7 @@ Sync-Strata は、自分の PC の GPU で動くローカルの LLM のアプリ
   モデルと設定・会話には触れません。新しい版があるときは、入れ替える前にアプリを止めます（`sync.sh down --all`）。
   新しい版は、更新の置き場（`settings.json` の `update_feed`）→ `gh`（置き場が見えるアカウントでログインしているとき）→
   手で置いた `SyncStrata-<版>-linux.zip`（`update.sh` と同じフォルダーか `~/Downloads`。展開しなくてよい）の順に探します。
-  置き場を直接指すときは `update.sh --source ~/Downloads/SyncStrata-0.2.0-linux.zip`。戻した版をもう一度入れるときは `update.sh --force`。
+  置き場を直接指すときは `update.sh --source ~/Downloads/SyncStrata-0.2.1-linux.zip`。戻した版をもう一度入れるときは `update.sh --force`。
   0.1.0-1115 から上げるときは、リリースのページの `update.sh` を落として `sh update.sh`。
 - 前の版への復元: `rollback.sh`。削除: `uninstall.sh`（モデルと設定・会話は聞いてから。既定は残す）。
 - 端末からの操作: `~/.local/share/SyncStrata/app/launcher/sync.sh up --gui --open`（起こして画面を開く）、`sync.sh down --all`（止める）、`sync.sh status`。

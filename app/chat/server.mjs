@@ -1444,6 +1444,20 @@ async function strataUsageRoute(req, res, url) {
 }
 
 
+// 0.2.1 #11 (12/13 engine 3): GET /m/strata/stops?chats=<id>,<id>,... (at most 64) - why the engine stopped each listed chat's recent
+// replies when it was not the plain end or the output limit (the proxy's /proxy/stops: {at, reason} with reason repeat,
+// reasoning_loop or nonfinite).  The chat page uses it to say why a "stopped" marker came.  A dsh login as for /m/strata/usage.
+async function strataStopsRoute(req, res, url) {
+  if (!(await dshCookieOk(req))) { logAccess(req, res); return sendJson(res, { chats: {}, auth: false }, 401); }
+  const ids = String(url.searchParams.get("chats") || "").split(",").filter(Boolean).slice(0, 64);
+  if (!PROXY_URL || !ids.length) return sendJson(res, { chats: {}, at: Date.now() });
+  try {
+    const r = await fetch(`${PROXY_URL}/proxy/stops?chats=${encodeURIComponent(ids.join(","))}`, { signal: AbortSignal.timeout(3000) });
+    return sendJson(res, r.ok ? await r.json() : { chats: {}, at: Date.now(), error: `proxy ${r.status}` });
+  } catch (e) { return sendJson(res, { chats: {}, at: Date.now(), error: e.message }); }
+}
+
+
 // --- 11/15 係 C: the context settings (GET /m/ctx = sync.py ctx --json) and the Hugging Face read token (/m/hf-token, status only since 11/17) ---
 // The token lives in this app's own place (SYNC_HOME\hf, given to huggingface_hub as HF_HOME); the PC's own login is not
 // used or read. It goes to models/model_dl.py on its standard input, never in a command line, a log or an answer.
@@ -1648,6 +1662,7 @@ const server = http.createServer((req, res) => {
     if (req.method !== "GET" && req.method !== "HEAD") return notFound(res);
     if (name === "strata/ctx") return strataCtxRoute(req, res);   // 11/16 係 G2
     if (name === "strata/usage") return strataUsageRoute(req, res, url);   // 11/27 (engine 2)
+    if (name === "strata/stops") return strataStopsRoute(req, res, url);   // 0.2.1 #11
     if (name === "strata" || name === "strata/requests") return strataRead(req, res, url, name);
     if (name === "version") return sendJson(res, { v: version() });
     if (name === "spec") {   // 11/15: the PC's spec and the recommended tail skip (the same login check as /m/strata)

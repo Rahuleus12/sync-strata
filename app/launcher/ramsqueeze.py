@@ -228,10 +228,16 @@ def run(mode="auto", target_others_gib=3.0, time_limit=30.0, say=None):
             n, _ws = trim_working_sets(say=say)
         except Exception as e:
             fails.append(f"段 1 は失敗（{type(e).__name__}: {str(e)[:200]}）")
-        try:
-            lk, stopped = lock_squeeze(target_others_gib, time_limit, say=say)
-        except Exception as e:
-            fails.append(f"段 2 は失敗（{type(e).__name__}: {str(e)[:200]}）")
+        # 0.2.1 #4（12/13 作者の決め：案 3＝段 2 をやめて段 1 だけにする，管理 20:13．todo-0.2.1.md の 1.4）: 段 2（VirtualLock で RAM を押さえて
+        # ほかを 3 GiB まで押し出す）は流さない．12/11 06:21 のバグチェック 0xD1（rdbss.sys：追い出しうるコードが IRQL 2 で RAM に無かった）は
+        # 2 巡目の段 2 の後で，段 2 がシステムの追い出しうる区画まで押し出して Windows の潜在の誤りを表に出したと見ている（推測．エンジン 2 の
+        # ダンプの読み）．段 1（各アプリの作業の量を OS に返させる）はシステムの区画を押し出さない．SYNC_RAM_SQUEEZE_STAGE2=1 の時だけ前と同じく
+        # 段 2 も流す（入れる前の測りの「今の追い出し」の腕と，もしもの戻し道）
+        if os.environ.get("SYNC_RAM_SQUEEZE_STAGE2", "").strip() == "1":
+            try:
+                lk, stopped = lock_squeeze(target_others_gib, time_limit, say=say)
+            except Exception as e:
+                fails.append(f"段 2 は失敗（{type(e).__name__}: {str(e)[:200]}）")
         try:
             _, a = mem_gib()
         except Exception:

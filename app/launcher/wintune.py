@@ -234,6 +234,35 @@ def ssd_probe(pack, n=96, seed=1):
             "qd8_gbps": round(len(rest) * blob / 1e9 / dt, 2), "reads": len(ts) + len(rest)}
 
 
+def sync_m_advice(d, seats_seen=None):
+    """0.2.1 #13（12/13 エンジン 3．エンジン 1 の 12/12 の nit）: Sync-M の勧めの 2 行（SSD に残る割合と，アプリを閉じれば載るか）．
+    seats_seen＝{pack の名前: 前の起動の実際の席 GiB}（同じ GPU・同じ文脈の長さと K/V の形で学んだ物．sync_launch.seats_learned）．
+    Sync-M の席を学んでいれば，文の割合と量はその席で数え直す（勧める pack の選び＝d["recommended_pack"] は見込みの計算のまま）．
+    前は文がいつも席の見込みで，起動の画面（前の起動の実際）と数が食い違った"""
+    now = {r["pack"]: r for r in d.get("settings") or [] if r["case"] == "今のまま"}
+    aft = {r["pack"]: r for r in d.get("settings") or [] if r["case"] != "今のまま"}
+    sw = next(p["experts_gib"] for p in PACKS if p["name"] == "Sync-M")
+    seen = (seats_seen or {}).get("Sync-M")
+
+    def shown(r):
+        if not r:
+            return None, None
+        if seen is None:
+            return r["on_file_gib"], r["on_file_pct"]
+        on = round(max(0.0, sw - float(seen) - float(r["resident_budget_gib"])), 2)
+        return on, round(100 * on / sw, 1)
+    lines = []
+    on, pct = shown(now.get("Sync-M"))
+    if pct is not None and pct > 3.0:
+        how = "（席は前の起動の実際）" if seen is not None else ""
+        lines.append(f"Sync-M は専門家の {pct}%（{on} GiB）が SSD に残る{how}．会話のたびに SSD を読んで待つので，"
+                     f"この PC では {d['recommended_pack']} が速い（SSD に残らない）．")
+        _, pct2 = shown(aft.get("Sync-M"))
+        if pct2 is not None and pct2 <= 3.0:
+            lines.append(f"ただし，下のアプリを閉じれば（約 {d['closable_gib']} GiB 戻る）Sync-M も全部 RAM に載る．")
+    return lines
+
+
 def preflight(pack_dir=None, do_ssd=True, amd_name=None):
     # 11/26（レビュー #15）: amd_name（計算に使う Radeon の名前．sync doctor が渡す）があれば，nvidia-smi の GPU（画面用の NVIDIA など）の値で
     # 席・予約・画面・PCIe の幅の見立てを作らず，固定の上限もその Radeon の DXGI の値で出す
@@ -343,12 +372,7 @@ def preflight(pack_dir=None, do_ssd=True, amd_name=None):
     aft = {r["pack"]: r for r in recs if r["case"] != "今のまま"}
     pick = next((r for r in (now.get("Sync-L"), now.get("Sync-M"), now.get("Sync-S"), now.get("Sync-XS")) if r and r["on_file_pct"] <= 3.0), None)   # 11/30: Sync-L を先頭に
     d["recommended_pack"] = pick["pack"] if pick else "Sync-XS"
-    if now.get("Sync-M", {}).get("on_file_pct", 0) > 3.0:
-        m = now["Sync-M"]
-        adv.append(f"Sync-M は専門家の {m['on_file_pct']}%（{m['on_file_gib']} GiB）が SSD に残る．会話のたびに SSD を読んで待つので，"
-                   f"この PC では {d['recommended_pack']} が速い（SSD に残らない）．")
-        if aft.get("Sync-M", {}).get("on_file_pct", 100) <= 3.0:
-            adv.append(f"ただし，下のアプリを閉じれば（約 {d['closable_gib']} GiB 戻る）Sync-M も全部 RAM に載る．")
+    adv += sync_m_advice(d)      # 0.2.1 #13: the two Sync-M lines (sync doctor makes them again with the seats it learned)
     if ram_total <= 33:
         adv.append("RAM が 32 GB 以下: 会話の画面は PC のブラウザーでなく，スマホ・タブレットから開く（リモート）のがよい．"
                    "PC のブラウザーは RAM を 1〜3 GiB 使い，画面を映す GPU がモデルと同じだと描画が decode を遅くする．")

@@ -88,7 +88,7 @@ tx() {
     why_repair) E='reinstalling, %s file(s) were broken'; J='壊れていた %s ファイルを入れ直す' ;;
     why_broken_upgrade) E='%s was broken, installing %s'; J='壊れていた %s を %s に' ;;
     why_newer_installed) E='the installed %s is newer'; J='入っている %s の方が新しい' ;;
-    why_rolled_back) E='%s was rolled back, so it is not installed (use --force)'; J='%s は戻した版なので入れない（--force で入れる）' ;;
+    why_rolled_back) E='%s -> %s (a part you had rolled back)'; J='%s → %s（前の版に戻していた部品を入れ直す）' ;;
     why_upgrade) E='%s -> %s'; J='%s → %s' ;;
     why_rebuild) E='rebuild of the same version %s'; J='同じ版 %s の作り直し' ;;
     why_same) E='up to date'; J='そろっている' ;;
@@ -181,7 +181,7 @@ tx() {
     nice_failed) E='could not write the CPU priority permission (%s)'; J='CPU の優先度の許可を書けませんでした（%s）' ;;
     rb_nothing) E='Nothing to roll back (the last update replaced nothing).'; J='戻せる物がありません（直前の update で入れ替えた部品がありません）。' ;;
     rb_fail) E='%s: the previous version is missing or broken (%s)'; J='%s: 前の版が残っていないか、壊れています（%s）' ;;
-    rb_done) E='%s %s -> %s (%s s). The next update will not install %s again; use update --force for that.'; J='%s %s → %s（%s 秒）。%s は次の update でも入れません。入れるときは update --force。' ;;
+    rb_done) E='%s %s -> %s (%s s). Update notices will not offer %s again; run an update to install it again.'; J='%s %s → %s（%s 秒）。%s は更新の知らせに出しません。入れ直すときは更新を流してください。' ;;
     up_not_installed) E='Sync-Strata is not installed (%s). Run setup.sh first.'; J='Sync-Strata が入っていません（%s）。先に setup.sh を流してください。' ;;
     up_no_feed) E='No update place is set. Put a folder or URL in update_feed of settings.json, or run: update.sh --source <place>'; J='更新の置き場が決まっていません。settings.json の update_feed にフォルダーか URL を書くか、update.sh --source <置き場> で流してください。' ;;
     un_no_state) E='The record of Sync-Strata (state/state.json) was not found, so nothing was removed: %s'; J='Sync-Strata の記録（state/state.json）がないので、消しません: %s' ;;
@@ -413,13 +413,13 @@ AWK_STATE_IN='
 BEGIN { US = "\037" }
 { n = split($1, k, "\034"); ty = $2; v = $3 }
 k[1] == "product" { prod = v }
-n == 1 && (k[1] == "release" || k[1] == "feed" || k[1] == "sync_home") { out = out k[1] US v "\n" }
+n == 1 && (k[1] == "release" || k[1] == "feed" || k[1] == "sync_home" || k[1] == "rolled_back") { out = out k[1] US v "\n" }
 n == 3 && k[1] == "components" { if (!(k[2] in cid)) { cid[k[2]] = 1; cord[++nc] = k[2] } c[k[2], k[3]] = v }
 n == 3 && k[1] == "prev" { if (!(k[2] in pid)) { pid[k[2]] = 1; pord[++np] = k[2] } p[k[2], k[3]] = v }
 n == 2 && k[1] == "skip" { out = out "skip" US k[2] US v "\n" }
 n == 2 && k[1] == "shortcuts" && ty == "s" { out = out "short" US v "\n" }
 k[1] == "last_update" {
-  if (n == 2 && (k[2] == "at" || k[2] == "command" || k[2] == "release" || k[2] == "incomplete")) lu[k[2]] = v
+  if (n == 2 && (k[2] == "at" || k[2] == "command" || k[2] == "release" || k[2] == "incomplete" || k[2] == "release_from")) lu[k[2]] = v
   else if (n == 3 && k[2] == "ids") luids[++nl] = v
   else if (n == 3 && (k[2] == "from" || k[2] == "to")) lu[k[2], k[3]] = v
 }
@@ -428,7 +428,7 @@ END {
   printf "%s", out
   for (j = 1; j <= nc; j++) { id = cord[j]; print "comp" US id US c[id, "version"] US c[id, "files_sha256"] US c[id, "sha256"] US c[id, "at"] }
   for (j = 1; j <= np; j++) { id = pord[j]; print "prev" US id US p[id, "version"] US p[id, "files_sha256"] }
-  if (nl > 0) { print "lu" US lu["at"] US lu["command"] US lu["release"] US lu["incomplete"]; for (j = 1; j <= nl; j++) print "luid" US luids[j] US lu["from", luids[j]] US lu["to", luids[j]] }
+  if (nl > 0) { print "lu" US lu["at"] US lu["command"] US lu["release"] US lu["incomplete"] US lu["release_from"]; for (j = 1; j <= nl; j++) print "luid" US luids[j] US lu["from", luids[j]] US lu["to", luids[j]] }
 }
 '
 AWK_ESC='
@@ -446,11 +446,12 @@ BEGIN { FS = "\037" }
 $1 == "release" { rel = $2 }
 $1 == "feed" { feed = $2 }
 $1 == "sync_home" { sh = $2; hassh = 1 }
+$1 == "rolled_back" { rb = $2; hasrb = 1 }
 $1 == "comp" { nc++; c[nc] = qq($2) ": {\"version\": " qq($3) ", \"files_sha256\": " qq($4) ", \"sha256\": " qq($5) ", \"at\": " qq($6) "}" }
 $1 == "prev" { np++; p[np] = qq($2) ": {\"version\": " qq($3) ", \"files_sha256\": " qq($4) "}" }
 $1 == "skip" { ns++; sk[ns] = qq($2) ": " qq($3) }
 $1 == "short" { nh++; h[nh] = qq($2) }
-$1 == "lu" { luat = $2; lucmd = $3; lurel = $4; luinc = $5; haslu = 1 }
+$1 == "lu" { luat = $2; lucmd = $3; lurel = $4; luinc = $5; lufrom = $6; haslu = 1 }
 $1 == "luid" { nl++; li[nl] = qq($2); lf[nl] = qq($2) ": " qq($3); lt[nl] = qq($2) ": " qq($4) }
 END {
   print "{"
@@ -459,11 +460,12 @@ END {
   print " \"release\": " qq(rel) ","
   print " \"components\": {" (nc ? "\n  " join(c, nc, ",\n  ") "\n " : "") "},"
   print " \"prev\": {" (np ? "\n  " join(p, np, ",\n  ") "\n " : "") "},"
-  if (haslu && nl) print " \"last_update\": {\"at\": " qq(luat) ", \"ids\": [" join(li, nl, ", ") "], \"from\": {" join(lf, nl, ", ") "}, \"to\": {" join(lt, nl, ", ") "}, \"command\": " qq(lucmd) ", \"release\": " qq(lurel) ", \"incomplete\": " (luinc == "true" ? "true" : "false") "},"
+  if (haslu && nl) print " \"last_update\": {\"at\": " qq(luat) ", \"ids\": [" join(li, nl, ", ") "], \"from\": {" join(lf, nl, ", ") "}, \"to\": {" join(lt, nl, ", ") "}, \"command\": " qq(lucmd) ", \"release\": " qq(lurel) ", \"incomplete\": " (luinc == "true" ? "true" : "false") ", \"release_from\": " qq(lufrom) "},"
   else print " \"last_update\": null,"
   print " \"skip\": {" join(sk, ns, ", ") "},"
   print " \"shortcuts\": [" join(h, nh, ", ") "],"
   if (hassh) print " \"sync_home\": " qq(sh) ","
+  if (hasrb) print " \"rolled_back\": " qq(rb) ","
   print " \"feed\": " qq(feed)
   print "}"
 }
@@ -708,8 +710,11 @@ plan_for() { # id 版 files_sha256（TC_* を見て PL_ACT PL_WHY）
   c=$(cmp_version "$TC_VERSION" "$2")
   if [ "$c" -gt 0 ]; then PL_ACT=skip; PL_WHY=$(t why_newer_installed "$TC_VERSION"); return; fi
   if [ "$c" -lt 0 ]; then
+    # 12/13 0.2.1 #17（本人の決め 案 A）: rollback で戻した版（state の skip）も入れる．setup・update は利用者が流す物なので，戻した後に
+    # 上げ直すと全部が新しい版になる（前は skip と同じ版を飛ばし，版の名前が上がった部品だけが古いまま残った．GitHub #7）．
+    # skip を見るのは更新の知らせ（update_core の --check）だけ．--force は前の版の更新の道具が渡すので受けるが，もう要らない
     sk=$(st_get skip "$1")
-    if [ "$sk" = "$2" ] && [ "$FORCE" != 1 ]; then PL_ACT=skip; PL_WHY=$(t why_rolled_back "$2"); return; fi
+    if [ "$sk" = "$2" ]; then PL_ACT=install; PL_WHY=$(t why_rolled_back "$TC_VERSION" "$2"); return; fi
     PL_ACT=install; PL_WHY=$(t why_upgrade "$TC_VERSION" "$2"); return
   fi
   if [ "$TC_FSHA" != "$3" ]; then PL_ACT=install; PL_WHY=$(t why_rebuild "$2"); return; fi
@@ -732,6 +737,8 @@ get_archive() {
   else
     case "/$C_ARCH/" in */../*) FAIL=$(t err_zip_outside "$C_ARCH"); REFUSED=1; return 1 ;; esac
     p=$FEED_BASE/$C_ARCH
+    # 0.2.1 #9（12/13 エンジン 3）: 公開のリリースと同じ平らな並び（components/ の段が無い）は，一覧の隣に名前だけで置いた zip
+    if [ ! -f "$p" ] && [ -f "$FEED_BASE/$name" ]; then p=$FEED_BASE/$name; fi
     if [ ! -f "$p" ]; then
       # 手で落とした zip を setup の隣（展開したフォルダーか，その 1 つ上）に置けば，それを使う
       for dd in "$DIST_ROOT" "$(dirname "$DIST_ROOT")"; do
@@ -908,6 +915,7 @@ sync_components() { # base|variant
       fi
       at=$(date +%Y-%m-%dT%H:%M:%S)
       st_put comp "$cid" "$ver$US$fsha$US$sha$US$at"
+      if [ "$(st_get skip "$cid")" = "$ver" ]; then st_del skip "$cid"; fi     # 12/13 #17: 入れ直した版は，もう戻した版ではない
       [ "$cid" = python ] && use_bundled_python
       tag=installed; [ "$act" = repair ] && tag=repaired
       chk2=$(elapsed "$t0")
@@ -924,7 +932,8 @@ sync_components() { # base|variant
 # このコマンドで版を入れ替えた部品を last_update に（1 回目と 2 回目の両方．rollback が戻す物）
 commit_last_update() {
   # 12/01: 途中で失敗した update の続き（同じ版）は，前の記録に足す（前は 2 回目の分だけになり，rollback が 1 回目の部品を戻さなかった）
-  local inc=false rel= old=0
+  local inc=false rel= old=0 from
+  from=$(st_get1 release)     # 12/13 #17: 入れ替える前の版の名前（rollback が全部戻せた時に release をこれに戻す）
   if [ "$CMD" = update ]; then rel=${REL-}; [ "$EXIT" = 0 ] || inc=true; fi
   if [ "$CMD" = update ] && LC_ALL=C $AWK -F "$US" -v r="$rel" '$1 == "lu" && $4 == r && $5 == "true" { f = 1 } END { exit !f }' "$ST"; then
     old=1
@@ -934,7 +943,7 @@ commit_last_update() {
   fi
   [ -s "$LUACC" ] || [ "$old" = 1 ] || return 0
   st_del lu; st_del luid
-  printf '%s\n' "lu$US$(date +%Y-%m-%dT%H:%M:%S)$US$CMD$US$rel$US$inc" >> "$ST"
+  printf '%s\n' "lu$US$(date +%Y-%m-%dT%H:%M:%S)$US$CMD$US$rel$US$inc$US$from" >> "$ST"
   LC_ALL=C $AWK -F "$US" -v US="$US" '!s[$1]++ { print "luid" US $0 }' "$LUACC.old" "$LUACC" >> "$ST"
 }
 
@@ -1479,7 +1488,7 @@ case $CMD in
       env_report
       nice_hint
     fi
-    [ "$EXIT" = 0 ] && [ -n "$REL" ] && st_set1 release "$REL"     # 12/01: 途中で失敗した回は，版の名前を新しくしない
+    [ "$EXIT" = 0 ] && [ -n "$REL" ] && { st_set1 release "$REL"; st_del rolled_back; }     # 12/01: 途中で失敗した回は，版の名前を新しくしない．12/13 #17: 「戻した版」の印も消す
     st_set1 sync_home "$SYNC_HOME"
     st_save
     ;;
@@ -1507,7 +1516,7 @@ case $CMD in
       set_stubs
     fi
     commit_last_update
-    [ "$EXIT" = 0 ] && [ -n "$REL" ] && st_set1 release "$REL"     # 12/01: 途中で失敗した回は，版の名前を新しくしない
+    [ "$EXIT" = 0 ] && [ -n "$REL" ] && { st_set1 release "$REL"; st_del rolled_back; }     # 12/01: 途中で失敗した回は，版の名前を新しくしない．12/13 #17: 「戻した版」の印も消す
     st_save
     ;;
   rollback)
@@ -1540,7 +1549,11 @@ case $CMD in
         LC_ALL=C $AWK -F "$US" -v OFS="$US" -v lf="$TMPD/rb.left" 'BEGIN { while ((getline l < lf) > 0) keep[l] = 1 }
           $1 == "luid" && !($2 in keep) { next } $1 == "lu" { $5 = "false" } { print }' "$ST" > "$ST.tmp" && mv -f "$ST.tmp" "$ST"
       else
+        # 12/13 #17（管理の判断 22:5x）: 全部戻せた時は版の名前も前の版に戻す（前は新しい版の名前のままで，表示が中身と違った）．
+        # 戻した版の名前は rolled_back に残し，更新の知らせ（update_core の --check）はその版を出さない．前の名前が記録に無ければ変えない
+        rbfrom=$(LC_ALL=C $AWK -F "$US" '$1 == "lu" { print $6; exit }' "$ST")
         st_del lu; st_del luid
+        if [ -n "$rbfrom" ]; then rbcur=$(st_get1 release); [ -n "$rbcur" ] && st_set1 rolled_back "$rbcur"; st_set1 release "$rbfrom"; fi
       fi
       rm -rf "$STAGE"
       st_save

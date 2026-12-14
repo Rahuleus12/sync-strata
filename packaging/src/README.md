@@ -44,7 +44,7 @@ Sync-Strata は、自分の PC の GPU で動くローカルの LLM のアプリ
   3. 手で置いた zip。`SyncStrata-<版>.zip` を、`update.cmd` と同じフォルダーか「ダウンロード」に置きます（展開しなくてよい）。
 - 入れ替える前の版を 1 つ残します。新しい版で困ったら、スタートメニューの **Sync-Strata を前の版に戻す**（`rollback.cmd`）。
   戻した版は次の更新でも入れません（入れるときは `update.cmd -Force`）。
-- 置き場を直接指すときは `update.cmd -Source D:\Downloads\SyncStrata-0.2.0.zip` のように（zip・展開したフォルダー・URL）。
+- 置き場を直接指すときは `update.cmd -Source D:\Downloads\SyncStrata-0.2.1.zip` のように（zip・展開したフォルダー・URL）。
 - 0.1.0-1115 からの更新: リリースのページの `update.cmd` を落として、ダブルクリックしてください。
 
 ## 4. 削除

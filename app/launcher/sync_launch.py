@@ -81,6 +81,9 @@ AUTO_ENV_CUDA_ONLY = ("STRATA_PREFILL_LM_AUTO", "STRATA_ROUTE_TAIL_RENORM_MIN_KV
 # 12/02 (the manager 17:28): AUTO_ENV names not written into the config when the launcher's own environment names them: serve starts the engine
 # from its own environment, which is the launcher's, with the config's env on top, so the value in the environment reaches the engine.  --env still wins.
 AUTO_ENV_ENV_FIRST = ("STRATA_ROUTE_TAIL_RENORM_MIN_KV",)
+# 0.2.1 #1 (12/13 engine 3): the engine's fused control-vector kernel (on by default on gfx12 and gfx1151) refuses a second direction
+# (STRATA_QL_CVEC2) and ends with rc 2.  make_config turns it off for a HIP engine whenever the second direction is passed.
+CVEC_FUSE_ENV = "STRATA_CVEC_FUSE"
 # 12/02 案 B の 6（本人が見つけた．管理 22:51．エンジン 1 の確かめ 22:50）: R10（省かない）の起動でエンジンに渡す順位．起動の順位が 0 だと
 # 依頼の tail_skip 4・7（会話の画面の strata-r4・r7）も効かなかった．7 で飛ばしの仕組みを生かし，tail_skip の無い依頼の既定 0（R10）は
 # serve が設定の default_tail_skip で補う（make_config）．依頼の 0 は起動 0 と同じ道（エンジン 1）．7 は付け漏れた依頼の保険（R10 に近い）
@@ -116,12 +119,17 @@ MIN_GAIN = "4"
 # （session_bytes）ので，起動器は VRAM の予約に足さない（足すと専門家の VRAM が 1.25 GiB 減るだけ．前の下書きの +1280 MiB は二重だった）．
 # --kv-resident は --kv-grow と一緒に使えない（エンジンは --kv-grow を切って動く）ので，ひな形の --kv-grow と STRATA_QL_KV_GROW_RESIDENT は外す．
 # LC_MIN_RAM_GIB は仮（管理 17:31 の 7: エンジン 1 の確かめの数が出てから決める）
+# 0.2.1 #5（12/13 作者の決め，管理 20:13 の伝え：線をもっと下げて 28 くらいにする．RAM 24 GB の利用者を弾ければよい．
+# GitHub #16）: 32 → 28．Linux は積んだ RAM を /sys のブロックから数え（oscompat.installed_mem_gib），32 GB の PC が 31.9 GB になって
+# 必ず断っていた．28 なら 32 GB の PC は通り，24 GB の PC は断る．線を越えた PC は，long_context_pick の choose が Melc-L を名指しで
+# 選び直し，固定の K/V（約 8 GiB）を空きから先に引いて専門家の RAM の枠を下げて起こす（0.2.0 の 32 GB の Windows と同じ）．空きが
+# 余白＋8 GiB を割る PC では専門家をほぼ SSD から読む（遅い）か，固定が取れず起動が落ちうる（推測．エンジン 2 の照らし 12/13 20:21）
 LC_CONTEXT = 1048576
 LC_KV = "k8v4"
 LC_KV_RESIDENT = 32768
 LC_PINNED_KV_GIB = 8.0
-LC_MIN_RAM_GIB = 32
-# 12/10 本人の言葉（管理の窓 10:4x，原文「長い文脈のときも8bit(というかkvの設定通り)にしよう　測定して問題がなければだけど。」）: 長い文脈の型も
+LC_MIN_RAM_GIB = 28
+# 12/10 作者の決め（管理の窓 10:4x）：長い文脈のときも 8bit（K/V の設定どおり）にする．測って問題がなければ: 長い文脈の型も
 # K/V を k8v4 に固定せず，ふつうの起動と同じ決め方にする（lc_kv）．利用者が形を置いていればその形，自動なら sync_ctx.int8_first（VRAM 23 GiB
 # 以上の NVIDIA は k8＝int8）で，それ以外は LC_KV（k8v4）のまま＝23 GiB 未満の PC の自動は今と同じ．起動時に RAM に固定する K/V は形で変わる：
 # エンジンの help（generate.cpp 2061 行）の 1 セル・1 層 k8v4 816 B・int8 1,056 B × 10 層 × 1,048,576 ＝ 7.97・10.31 GiB．k8v4 の 8.0 は
@@ -761,6 +769,17 @@ def _seat_pack_key(pack_dir):
     return os.path.basename(os.path.normpath(str(pack_dir or ""))).lower()
 
 
+def _seat_variant(context, kv):
+    """0.2.1 #14（12/13 エンジン 3．エンジン 1 の 12/12 の nit）: 学んだ席の鍵に足す起動の形（--max-context と --kv）．K/V は VRAM に
+    置くので，文脈の長さや K/V の形を替えた次の起動では席の数が変わる．前は GPU の名前と pack の置き場の名前だけを鍵にしていて，
+    替えた後の起動で前の形の席が「前の起動の実際」として出ていた"""
+    try:
+        ctx = int(context) if context not in (None, "") else 0
+    except (TypeError, ValueError):
+        ctx = 0
+    return f"{ctx}/{str(kv or '').strip().lower()}"
+
+
 def seat_learn_runtime(started_path, gpu_name):
     """前の起動の記録から，その GPU と pack の実際の席（GiB）を run\\vram-seats.json に覚える．戻り値は覚えた値か None"""
     if os.environ.get("SYNC_SEAT_LEARN", "1").strip() == "0":
@@ -771,6 +790,8 @@ def seat_learn_runtime(started_path, gpu_name):
         log, off = st.get("log"), int(st.get("log_offset") or 0)
         args = [str(x) for x in (st.get("args") or [])]
         pack = _seat_pack_key(args[args.index("--pack") + 1]) if "--pack" in args[:-1] else ""
+        _arg = lambda k: args[args.index(k) + 1] if k in args[:-1] else None
+        variant = _seat_variant(_arg("--max-context"), _arg("--kv"))     # 0.2.1 #14
         with open(log, "rb") as f:
             f.seek(off)
             text = f.read().decode("utf-8", "replace")
@@ -790,9 +811,10 @@ def seat_learn_runtime(started_path, gpu_name):
     k = _vram_key(gpu_name)
     g = d.get(k) if isinstance(d.get(k), dict) else {}
     seen = f"{log}|{off}"
-    if isinstance(g.get(pack), dict) and g[pack].get("seen") == seen:
-        return g[pack].get("seats_gib")        # 学び済み（同じ記録を 2 度読んだ）
-    g[pack] = {"seats_gib": round(float(ms[-1][1]), 2), "slots": int(ms[-1][0]), "seen": seen}
+    pk = f"{pack}@{variant}"                   # 0.2.1 #14: pack の置き場の名前＋起動の形（0.2.0 の鍵 pack だけの行は読まない）
+    if isinstance(g.get(pk), dict) and g[pk].get("seen") == seen:
+        return g[pk].get("seats_gib")          # 学び済み（同じ記録を 2 度読んだ）
+    g[pk] = {"seats_gib": round(float(ms[-1][1]), 2), "slots": int(ms[-1][0]), "seen": seen}
     d[k] = g
     try:
         with open(f_ + ".tmp", "w", encoding="utf-8") as f:
@@ -800,15 +822,20 @@ def seat_learn_runtime(started_path, gpu_name):
         os.replace(f_ + ".tmp", f_)
     except OSError:
         return None
-    return g[pack]["seats_gib"]
+    return g[pk]["seats_gib"]
 
 
-def seats_learned(gpu_name):
-    """{pack の置き場の名前（小文字）: 席 GiB}．無ければ {}"""
+def seats_learned(gpu_name, ctx_kv=None):
+    """{pack の置き場の名前（小文字）: 席 GiB}．無ければ {}．0.2.1 #14: ctx_kv＝今度の起動の (--max-context, --kv)．同じ形で学んだ席だけ
+    （ctx_kv が None なら何も返さない＝見込みのまま）"""
+    if ctx_kv is None:
+        return {}
+    tail = "@" + _seat_variant(*ctx_kv)
     try:
         with open(H.path("run", "vram-seats.json"), encoding="utf-8") as f:
             g = (json.load(f) or {}).get(_vram_key(gpu_name)) or {}
-        return {p: float(v["seats_gib"]) for p, v in g.items() if isinstance(v, dict) and v.get("seats_gib") is not None}
+        return {p[:-len(tail)]: float(v["seats_gib"]) for p, v in g.items()
+                if p.endswith(tail) and isinstance(v, dict) and v.get("seats_gib") is not None}
     except (OSError, ValueError, TypeError, AttributeError, KeyError):
         return {}
 
@@ -823,8 +850,9 @@ def shown_on_file(pick):
     return round(of, 2), round(100 * of / ex, 1)
 
 
-def choose(pre, preset, want, ram_max=None, reserve_mib=None, keep_free_gib=0.0):
-    """pack と設定を決める．理由を日本語の行で返す"""
+def choose(pre, preset, want, ram_max=None, reserve_mib=None, keep_free_gib=0.0, seat_ctx_kv=None):
+    """pack と設定を決める．理由を日本語の行で返す．seat_ctx_kv（0.2.1 #14）＝今度の起動の (文脈の長さ, K/V の形)．文と表示の席に，
+    同じ形で学んだ席を使う（None なら見込み）"""
     g0 = (pre.get("gpus") or [{}])[0]
     display = (g0.get("display_active") or "").lower().startswith("enabled")
     reserve = wintune.reserve_for(float(g0.get("vram_total_mib") or 0) / 1024, display)    # 画面あり VRAM 10 GiB 以上 768・未満 512，なし 512（11/18 の静かな測りで決めた．wintune.reserve_for）
@@ -853,7 +881,7 @@ def choose(pre, preset, want, ram_max=None, reserve_mib=None, keep_free_gib=0.0)
         seat_learn_runtime(os.path.join(ROOT, "cfg", "started.json"), g0.get("name"))
     except Exception:
         pass
-    seats_seen_map = seats_learned(g0.get("name"))
+    seats_seen_map = seats_learned(g0.get("name"), seat_ctx_kv)   # 0.2.1 #14: 同じ文脈の長さと K/V の形で学んだ席だけ
     # 11/27（budget-lend-region-plan-1127.md の B．strata-desktop の決め）: 空き RAM から引く余白は，前の起動で測った読み込みの山から（rampeak．
     # モデルごと．初めての起動は今の決め打ち＋max(1 GiB, RAM の 3%)）．coexist（11/27）はほかのアプリの分をさらに残す
     total_ram = float(pre["ram"].get("installed_gib") or pre["ram"].get("total_gib") or 0)
@@ -920,6 +948,7 @@ def choose(pre, preset, want, ram_max=None, reserve_mib=None, keep_free_gib=0.0)
         cands.append({**p, "budget": budget, "budget_physical": phys_b, "commit_limited": budget < phys_b,
                       "on_file_gib": round(on_file, 2), "on_file_pct": round(100 * on_file / p["experts_gib"], 1),
                       "ram_room_gib": round(max(0.0, room_p), 2), "ram_margin_gib": margin_p, "ram_margin_how": margin_how,
+                      "ram_room_raw_gib": round(room_p, 2),   # 0.2.1 #5: before the clamp (long_context_pick refuses at 0 or below)
                       "budget_all": BUDGET_ALL_EXPERTS,
                       "seats_seen_gib": round(seats_seen_map.get(_seat_pack_key(p["dir"]), seats), 2),
                       "seats_seen_from": "learned" if _seat_pack_key(p["dir"]) in seats_seen_map else "estimate"})
@@ -1082,7 +1111,7 @@ def apply_squeeze(s, dry=False, say_=None):
         return ramsqueeze.run("off")
     if dry and not os.environ.get("SYNC_FAKE_SQUEEZE"):
         return {"ran": False, "mode": mode, "freed_gib": 0.0, "why": None, "detail": "--dry なので追い出しません"}
-    (say_ or say)("  メモリを空けています（10〜30 秒）。アプリは閉じません。")
+    (say_ or say)("  メモリを空けています。アプリは閉じません。")     # 12/13 0.2.1（本人 OK）: 「（10〜30 秒）」を外す．段 2 を外すと 0.5 秒で終わる（#4 の測り）
     tg = os.environ.get("SYNC_RAM_SQUEEZE_TARGET_GIB")
     return ramsqueeze.run(mode, float(tg) if tg else 3.0)
 
@@ -1635,6 +1664,14 @@ def make_config(pick, engine, extra_env, context=None, dry=False, refusal=None, 
     for kv in extra_env:
         k, _, v = kv.partition("=")
         env[k] = v
+    # 0.2.1 #1（12/13 エンジン 3．エンジン 1 の bugs-0201-radeon-e1.md 5 節の b）: 拒否を減らすの 2 本目の方向（STRATA_QL_CVEC2）を
+    # HIP のエンジンに渡す時は，STRATA_CVEC_FUSE=0 も渡す．エンジンは gfx12・gfx1151 の既定で CVEC_FUSE=1 を立て，2 本目があると
+    # 制御ベクトルの読み込みで断って rc 2 で終わる（RX 9060 XT の 0.2.0 の 12 回の起動）．CVEC_FUSE は答えの変わらない旗で，既定が 0 の
+    # GPU では何も変わらないので，GPU の種類（strata-device の arch）を見ずに HIP なら入れる（種類を読めない PC でも止まらないように）．
+    # 利用者が --env か起動の道具の環境で CVEC_FUSE を決めた時は，その値のまま
+    if c.get("backend") == "hip" and env.get("STRATA_QL_CVEC2") and os.environ.get(CVEC_FUSE_ENV) is None \
+            and not any(str(kv).split("=", 1)[0] == CVEC_FUSE_ENV for kv in (extra_env or [])):
+        env[CVEC_FUSE_ENV] = "0"
     # 11/22 0.1.5 候補（F．rdna4-9060xt-issue7.md 7.7）: エンジンは PCIe の割合を「pack・GPU・CPU・pcie-mode」のキーで覚え，PCIe を使えるかは
     # キーに無い．STRATA_QL_PCIE_MIXED=0（混合の層＝Sync-XS・S・M の全層で PCIe 分が 0）の起動では旗 B の待ちが 0 なので自動の調整が 1.0 まで上げて
     # 覚え，次の PCIe ありの起動がそこから始まって PCIe の量が 5〜10 倍になった（RX 9060 XT）．PCIe なしの起動の覚えは別のファイルに分ける
@@ -1905,30 +1942,46 @@ def long_context_pick(pick, why, s, pre, co=None, kv_set="auto"):
     """12/04 エンジン 3（長文脈の型．管理の決め 17:27 の E・17:31 の 5〜7）: 設定 long_context が入で，選んだのが形のあるモデル（Melc-L）なら，
     文脈 LC_CONTEXT（100 万トークン）・K/V LC_KV・--kv-resident LC_KV_RESIDENT で起こす．エンジンが起動時に固定する K/V（LC_PINNED_KV_GIB）を
     専門家の RAM の枠から先に引いて，同じモデルで選び直す（choose の keep_free_gib．VRAM の索引の鍵はエンジンが自分で引くので予約は前のまま）．
-    s の context・kv_format も替える（make_config と dsh の窓がその値を使う）．入らない時（形の無いモデル・RAM が LC_MIN_RAM_GIB（仮）未満・
+    s の context・kv_format も替える（make_config と dsh の窓がその値を使う）．入らない時（形の無いモデル・RAM が LC_MIN_RAM_GIB 未満・
     選び直しで同じモデルにならない）は，普通の長さのまま理由を 1 行足す．(pick, why) を返す．pick に long_context=True"""
     if not pick or s.get("long_context") != "on":
         return pick, why
+
+    def refuse(msg, code, **nums):
+        # 0.2.1 #5（12/13 エンジン 3．管理 19:31「断った訳を画面と status に出す」）: 断った訳を pick に残す（last.json に入り，
+        # sync status・status --json・sync settings get --json＝会話の画面の設定が読む）．前は起動の文の 1 行だけで，--no-gui では
+        # 見る所が無かった．画面は code と数から自分の言葉で文を組む（say は端末の文）
+        pick["long_context_refused"] = {"code": code, "say": msg, **nums}
+        return pick, why + [msg]
     if not pick.get("shape"):
-        return pick, why + ["長い文脈（100 万トークン）は Melc-L だけです。このモデルは普通の長さで起動します。"]
+        return refuse("長い文脈（100 万トークン）は Melc-L だけです。このモデルは普通の長さで起動します。", "shape")
     ram = float((pre.get("ram") or {}).get("installed_gib") or (pre.get("ram") or {}).get("total_gib") or 0)
     if ram < LC_MIN_RAM_GIB:
-        return pick, why + [f"長い文脈（100 万トークン）には RAM が {LC_MIN_RAM_GIB} GB 以上要ります（この PC は {ram:g} GB）。普通の長さで起動します。"]
+        return refuse(f"長い文脈（100 万トークン）には RAM が {LC_MIN_RAM_GIB} GB 以上要ります（この PC は {ram:g} GB）。普通の長さで起動します。",
+                      "ram", need_gb=LC_MIN_RAM_GIB, have_gb=ram)
     kv = lc_kv(kv_set)                     # 12/10: 利用者の形，自動なら 23 GiB 以上の NVIDIA は int8，ほかは LC_KV
     auto_int8 = kv == "int8" and (not kv_set or kv_set == "auto")
     # 18:36（エンジン 1）: VRAM の予約は前の選びと同じ（索引の鍵はエンジンが専門家の VRAM の枠から自分で引く）
     res = s["vram_reserve_mib"] if s.get("vram_reserve_mib") is not None else int(pick.get("reserve") or 0) or None
     pinned = LC_PINNED_KV_GIB_BY[kv]
-    p2, w2 = choose(pre, s.get("preset") or "quality", pick["id"], s.get("ram_max_gib"), res, (co["keep_gib"] if co else 0.0) + pinned)
+    p2, w2 = choose(pre, s.get("preset") or "quality", pick["id"], s.get("ram_max_gib"), res, (co["keep_gib"] if co else 0.0) + pinned,
+                    seat_ctx_kv=(LC_CONTEXT, kv))
+
+    def short(p):
+        # 0.2.1 #5（12/13 管理 20:22「足してください」．線 28 の守り）: 選び直しで同じ型にならない時に加えて，固定の K/V を空きから引いた
+        # 専門家の RAM の枠（choose の room_p）が 0 以下の時も「取れない」とする．前はその時も枠を下限 0.25 GiB にして起こし，専門家を
+        # ほぼ SSD から読むか，固定が取れずに起動が落ちうった（エンジン 2 の照らし 20:21）
+        return not p or p.get("id") != pick["id"] or float(p.get("ram_room_raw_gib", 1.0)) <= 0
     fell = False
-    if auto_int8 and (not p2 or p2.get("id") != pick["id"]):
+    if auto_int8 and short(p2):
         # 12/10（エンジン 2 10:48 中 1）: 自動の int8 で RAM が足りない PC（24 GB のカードに RAM 32 GB など）は，今の k8v4 でもう 1 回．
         # 利用者が int8 を置いた時は選び直さない（今までどおり普通の長さに落ちる）
         kv, fell = LC_KV, True
         pinned = LC_PINNED_KV_GIB_BY[kv]
-        p2, w2 = choose(pre, s.get("preset") or "quality", pick["id"], s.get("ram_max_gib"), res, (co["keep_gib"] if co else 0.0) + pinned)
-    if not p2 or p2.get("id") != pick["id"]:
-        return pick, why + ["長い文脈（100 万トークン）に要る RAM と VRAM を取れないので、普通の長さで起動します。"]
+        p2, w2 = choose(pre, s.get("preset") or "quality", pick["id"], s.get("ram_max_gib"), res, (co["keep_gib"] if co else 0.0) + pinned,
+                    seat_ctx_kv=(LC_CONTEXT, kv))
+    if short(p2):
+        return refuse("長い文脈（100 万トークン）に要る RAM と VRAM を取れないので、普通の長さで起動します。", "fit")
     if fell:
         w2 = w2 + ["RAM が足りないので、長い文脈の会話の記憶（K/V）は k8 でなく k8v4 で起動します。"]
     s["context"], s["kv_format"] = LC_CONTEXT, kv
@@ -2733,6 +2786,8 @@ def main(argv=None):
         return 2
     _once = CS.once_given(a) if CS else {}      # 12/07: 渡した旗（auto も含む）．auto.json の "once" と会話の中継の LONG_SAVE_ONCE に使う
     s["_once"] = _once
+    if not a.dry:        # 12/14 #18c: run を読み書きできなければ（0.2.0 の restrict の締め出し），ACL を戻して利用者の SID で絞り直す
+        H.ensure_run_access(say)
     if not a.stop:       # 11/18 W12: ふさがっている番号は空いている番号に替える（--stop は書かれている番号のまま止める．--dry は書かない）
         H.ensure_ports(s, say, persist=not a.dry)
     PORT = s["api_port"]
@@ -2815,7 +2870,10 @@ def main(argv=None):
             url = f"http://127.0.0.1:{s['relay_port']}/m/"
             if ok and a.open:
                 say("  " + open_gui(url=H.gui_url(s)))
-            say("  会話の画面からダウンロードしてください。" if ok else "  会話の画面を起動できませんでした。")
+            if ok:
+                say("  会話の画面からダウンロードしてください。")
+            elif not H.DSH_ERROR:      # 12/14 #18: start_dsh が止まった訳（部品と番号）を出した時は，それを窓の最後の行（枠の赤い文）に残す
+                say("  会話の画面を起動できませんでした。")
             return done(0 if ok else 6, first_run=True, engine=None, missing=ms, url=url,
                         **({} if ok else {"error": H.DSH_ERROR or "dsh か会話の画面の中継が起きませんでした"}))
         return done(4, first_run=True, error="モデルか共通の部品がまだありません（sync up --gui で画面を開いてダウンロード）", missing=ms)
@@ -2861,7 +2919,8 @@ def main(argv=None):
         pre["gpus"] = [radeon_assumed_gpu(ev)]      # 11/22: 診断（sync doctor）と同じ関数に
         say(f"  Radeon（{ev['gpu'].get('name')}）の VRAM を {vg if vg else '不明'} GiB として設定します。")
     _co = coexist_plan(pre) if s.get("coexist") == "on" else None    # 11/27: ほかのアプリと一緒に使う（既定は切）
-    pick, why = choose(pre, s["preset"] or "quality", want, s["ram_max_gib"], s["vram_reserve_mib"], _co["keep_gib"] if _co else 0.0)
+    pick, why = choose(pre, s["preset"] or "quality", want, s["ram_max_gib"], s["vram_reserve_mib"], _co["keep_gib"] if _co else 0.0,
+                       seat_ctx_kv=(s.get("context"), s.get("kv_format")))   # 0.2.1 #14
     # 12/10: 長い文脈の型の K/V は利用者の形（sync up --kv，なければ設定の kv_format）．"auto" なら lc_kv の自動
     _kv_set = a.kv_format if a.kv_format is not None else (H.settings_raw().get("kv_format") or "auto")
     try:

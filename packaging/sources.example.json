@@ -1,6 +1,6 @@
 {
  "note": "A template of the author's sources.json for build_pack.py: <your-path> stands for the author's folders. Notes removed.",
- "release": "0.2.0",
+ "release": "0.2.1",
  "update_feed": "https://github.com/{github_account}/sync-strata/releases/latest/download",
  "shortcuts": [
   {
@@ -48,7 +48,7 @@
   {
    "id": "pack",
    "name": "配布の道具（setup・update・uninstall と dsh の設定のひな形）",
-   "version": "0.2.0",
+   "version": "0.2.1",
    "from": [
     {
      "src": "src/pack-component"
@@ -69,7 +69,7 @@
    "id": "pack",
    "os": "linux",
    "name": "配布の道具（setup・update・uninstall と dsh の設定のひな形．Linux）",
-   "version": "0.2.0",
+   "version": "0.2.1",
    "from": [
     {
      "src": "src/pack-component"
@@ -123,11 +123,11 @@
   {
    "id": "launcher",
    "name": "起動の道具（sync.py）",
-   "version": "0.2.0",
+   "version": "0.2.1",
    "optional": true,
    "from": [
     {
-     "src": "<your-path>/QuantLab/release/app-1115/launcher"
+     "src": "<your-path>/QuantLab/release/app-0201/launcher"
     }
    ],
    "exclude": [
@@ -145,7 +145,7 @@
   {
    "id": "chat",
    "name": "会話の画面と中継",
-   "version": "0.2.0",
+   "version": "0.2.1",
    "optional": true,
    "from": [
     {
@@ -153,86 +153,86 @@
      "dst": "public"
     },
     {
-     "src": "<your-path>/QuantLab/release/app-1115/chat-pack/public-overlay/update-view.js",
+     "src": "<your-path>/QuantLab/release/app-0201/chat-pack/public-overlay/update-view.js",
      "dst": "public"
     },
     {
-     "src": "<your-path>/QuantLab/release/app-1115/chat-pack/public-overlay/lang-en.json",
+     "src": "<your-path>/QuantLab/release/app-0201/chat-pack/public-overlay/lang-en.json",
      "dst": "public"
     },
     {
-     "src": "<your-path>/QuantLab/release/app-1115/chat-pack/public-overlay/lang-ja.json",
+     "src": "<your-path>/QuantLab/release/app-0201/chat-pack/public-overlay/lang-ja.json",
      "dst": "public"
     },
     {
-     "src": "<your-path>/QuantLab/release/app-1115/chat-pack/public-overlay/lang-zh.json",
+     "src": "<your-path>/QuantLab/release/app-0201/chat-pack/public-overlay/lang-zh.json",
      "dst": "public"
     },
     {
-     "src": "<your-path>/QuantLab/release/app-1115/chat-pack/public-overlay/view-chat.js",
+     "src": "<your-path>/QuantLab/release/app-0201/chat-pack/public-overlay/view-chat.js",
      "dst": "public"
     },
     {
-     "src": "<your-path>/QuantLab/release/app-1115/chat-pack/public-overlay/actions.js",
+     "src": "<your-path>/QuantLab/release/app-0201/chat-pack/public-overlay/actions.js",
      "dst": "public"
     },
     {
-     "src": "<your-path>/QuantLab/release/app-1115/chat-pack/public-overlay/store.js",
+     "src": "<your-path>/QuantLab/release/app-0201/chat-pack/public-overlay/store.js",
      "dst": "public"
     },
     {
-     "src": "<your-path>/QuantLab/release/app-1115/chat-pack/public-overlay/app.css",
+     "src": "<your-path>/QuantLab/release/app-0201/chat-pack/public-overlay/app.css",
      "dst": "public"
     },
     {
-     "src": "<your-path>/QuantLab/release/app-1115/chat-pack/public-overlay/strata.js",
+     "src": "<your-path>/QuantLab/release/app-0201/chat-pack/public-overlay/strata.js",
      "dst": "public"
     },
     {
-     "src": "<your-path>/QuantLab/release/app-1115/chat-pack/public-overlay/view-list.js",
+     "src": "<your-path>/QuantLab/release/app-0201/chat-pack/public-overlay/view-list.js",
      "dst": "public"
     },
     {
-     "src": "<your-path>/QuantLab/release/app-1115/chat-pack/public-overlay/wide.js",
+     "src": "<your-path>/QuantLab/release/app-0201/chat-pack/public-overlay/wide.js",
      "dst": "public"
     },
     {
-     "src": "<your-path>/QuantLab/release/app-1115/chat-pack/public-overlay/setup.js",
+     "src": "<your-path>/QuantLab/release/app-0201/chat-pack/public-overlay/setup.js",
      "dst": "public"
     },
     {
-     "src": "<your-path>/QuantLab/release/app-1115/chat-pack/public-overlay/fx.js",
+     "src": "<your-path>/QuantLab/release/app-0201/chat-pack/public-overlay/fx.js",
      "dst": "public"
     },
     {
-     "src": "<your-path>/QuantLab/release/app-1115/chat-pack/public-overlay/mem-view.js",
+     "src": "<your-path>/QuantLab/release/app-0201/chat-pack/public-overlay/mem-view.js",
      "dst": "public"
     },
     {
-     "src": "<your-path>/QuantLab/release/app-1115/chat-pack/public-overlay/composer.js",
+     "src": "<your-path>/QuantLab/release/app-0201/chat-pack/public-overlay/composer.js",
      "dst": "public"
     },
     {
-     "src": "<your-path>/QuantLab/release/app-1115/chat-pack/public-overlay/md.js",
+     "src": "<your-path>/QuantLab/release/app-0201/chat-pack/public-overlay/md.js",
      "dst": "public"
     },
     {
-     "src": "<your-path>/QuantLab/release/app-1115/chat-pack/public-overlay/attach.js",
+     "src": "<your-path>/QuantLab/release/app-0201/chat-pack/public-overlay/attach.js",
      "dst": "public"
     },
     {
-     "src": "<your-path>/QuantLab/release/app-1115/chat-pack/server-pack1115.mjs",
+     "src": "<your-path>/QuantLab/release/app-0201/chat-pack/server-pack1115.mjs",
      "as": "server.mjs"
     },
     {
-     "src": "<your-path>/QuantLab/release/app-1115/chat-pack/session-proxy-pack1115.mjs",
+     "src": "<your-path>/QuantLab/release/app-0201/chat-pack/session-proxy-pack1115.mjs",
      "as": "session-proxy.mjs"
     },
     {
-     "src": "<your-path>/QuantLab/release/app-1115/chat-pack/chat-purge.mjs"
+     "src": "<your-path>/QuantLab/release/app-0201/chat-pack/chat-purge.mjs"
     },
     {
-     "src": "<your-path>/QuantLab/release/app-1115/chat-pack/dsh-home-check.mjs"
+     "src": "<your-path>/QuantLab/release/app-0201/chat-pack/dsh-home-check.mjs"
     },
     {
      "src": "<your-path>/DeepSeekHarness/mobile/remote-qr.mjs"
@@ -241,15 +241,15 @@
      "src": "<your-path>/DeepSeekHarness/mobile/remote.mjs"
     },
     {
-     "src": "<your-path>/QuantLab/release/app-1115/chat-pack/models/model_dl.py",
+     "src": "<your-path>/QuantLab/release/app-0201/chat-pack/models/model_dl.py",
      "dst": "models"
     },
     {
-     "src": "<your-path>/QuantLab/release/app-1115/chat-pack/models/models.dist.json",
+     "src": "<your-path>/QuantLab/release/app-0201/chat-pack/models/models.dist.json",
      "dst": "models"
     },
     {
-     "src": "<your-path>/QuantLab/release/app-1115/chat-pack/version.json"
+     "src": "<your-path>/QuantLab/release/app-0201/chat-pack/version.json"
     }
    ],
    "exclude": [
@@ -263,11 +263,11 @@
    "version": "0.2.7-win1209",
    "from": [
     {
-     "src": "<your-path>/dev/sync-build/serve-py-0200",
+     "src": "<your-path>/QuantLab/release/serve-0201",
      "dst": "serve"
     },
     {
-     "src": "<your-path>/dev/sync-build/rel0200-1209/buildjson-0200sp-clean/dist-buildjson-1202/BUILD.json"
+     "src": "<your-path>/dev/sync-build/rel0201-1213/buildjson-0201-clean/dist-buildjson-1202/BUILD.json"
     },
     {
      "src": "<your-path>/QuantLab/release/kit-win-1116a/bench/expert-profile-upstream.bin",
@@ -303,11 +303,11 @@
    "version": "0.2.7-linux1209",
    "from": [
     {
-     "src": "<your-path>/dev/sync-build/serve-py-0200",
+     "src": "<your-path>/QuantLab/release/serve-0201",
      "dst": "serve"
     },
     {
-     "src": "<your-path>/dev/sync-build/rel0200-1209/buildjson-0200sp-clean/dist-buildjson-linux-1202/BUILD.json"
+     "src": "<your-path>/dev/sync-build/rel0201-1213/buildjson-0201-clean/dist-buildjson-linux-1202/BUILD.json"
     },
     {
      "src": "<your-path>/QuantLab/release/kit-win-1116a/bench/expert-profile-upstream.bin",
@@ -347,7 +347,7 @@
      "dst": "bin"
     },
     {
-     "src": "<your-path>/dev/sync-build/snap-rel0200-ovl/win-fn-cuda13",
+     "src": "<your-path>/dev/sync-build/snap-rel0201-ovl/win-fn-cuda13",
      "dst": "bin"
     }
    ],
@@ -372,7 +372,7 @@
      "dst": "bin"
     },
     {
-     "src": "<your-path>/dev/sync-build/snap-rel0200-ovl/lin-fn-cuda13",
+     "src": "<your-path>/dev/sync-build/snap-rel0201-ovl/lin-fn-cuda13",
      "dst": "bin"
     }
    ]
@@ -389,7 +389,7 @@
      "dst": "bin"
     },
     {
-     "src": "<your-path>/dev/sync-build/snap-rel0200-ovl/win-fn-cuda12",
+     "src": "<your-path>/dev/sync-build/snap-rel0201-ovl/win-fn-cuda12",
      "dst": "bin"
     }
    ],
@@ -415,7 +415,7 @@
      "dst": "bin"
     },
     {
-     "src": "<your-path>/dev/sync-build/snap-rel0200-ovl/lin-fn-cuda12",
+     "src": "<your-path>/dev/sync-build/snap-rel0201-ovl/lin-fn-cuda12",
      "dst": "bin"
     }
    ]
@@ -432,11 +432,11 @@
      "dst": "bin"
     },
     {
-     "src": "<your-path>/dev/sync-build/rel0200-1209/buildjson-0200sp-clean/dist-buildjson-1202-hip-rx9070/BUILD.json",
+     "src": "<your-path>/dev/sync-build/rel0201-1213/buildjson-0201-clean/dist-buildjson-1202-hip-rx9070/BUILD.json",
      "dst": ""
     },
     {
-     "src": "<your-path>/dev/sync-build/snap-rel0200-ovl/win-fn-hip-rx9070",
+     "src": "<your-path>/dev/sync-build/snap-rel0201-ovl/win-fn-hip-rx9070",
      "dst": "bin"
     }
    ],
@@ -462,11 +462,11 @@
      "dst": "bin"
     },
     {
-     "src": "<your-path>/dev/sync-build/rel0200-1209/buildjson-0200sp-clean/dist-buildjson-linux-1202-hip-rx9070/BUILD.json",
+     "src": "<your-path>/dev/sync-build/rel0201-1213/buildjson-0201-clean/dist-buildjson-linux-1202-hip-rx9070/BUILD.json",
      "dst": ""
     },
     {
-     "src": "<your-path>/dev/sync-build/snap-rel0200-ovl/lin-fn-hip-rx9070",
+     "src": "<your-path>/dev/sync-build/snap-rel0201-ovl/lin-fn-hip-rx9070",
      "dst": "bin"
     }
    ]
@@ -483,11 +483,11 @@
      "dst": "bin"
     },
     {
-     "src": "<your-path>/dev/sync-build/rel0200-1209/buildjson-0200sp-clean/dist-buildjson-1202-hip-rdna3/BUILD.json",
+     "src": "<your-path>/dev/sync-build/rel0201-1213/buildjson-0201-clean/dist-buildjson-1202-hip-rdna3/BUILD.json",
      "dst": ""
     },
     {
-     "src": "<your-path>/dev/sync-build/snap-rel0200-ovl/win-fn-hip-rdna3",
+     "src": "<your-path>/dev/sync-build/snap-rel0201-ovl/win-fn-hip-rdna3",
      "dst": "bin"
     }
    ],
@@ -513,11 +513,11 @@
      "dst": "bin"
     },
     {
-     "src": "<your-path>/dev/sync-build/rel0200-1209/buildjson-0200sp-clean/dist-buildjson-linux-1202-hip-rdna3/BUILD.json",
+     "src": "<your-path>/dev/sync-build/rel0201-1213/buildjson-0201-clean/dist-buildjson-linux-1202-hip-rdna3/BUILD.json",
      "dst": ""
     },
     {
-     "src": "<your-path>/dev/sync-build/snap-rel0200-ovl/lin-fn-hip-rdna3",
+     "src": "<your-path>/dev/sync-build/snap-rel0201-ovl/lin-fn-hip-rdna3",
      "dst": "bin"
     }
    ]
@@ -534,11 +534,11 @@
      "dst": "bin"
     },
     {
-     "src": "<your-path>/dev/sync-build/rel0200-1209/buildjson-0200sp-clean/dist-buildjson-1202-hip-rdna2/BUILD.json",
+     "src": "<your-path>/dev/sync-build/rel0201-1213/buildjson-0201-clean/dist-buildjson-1202-hip-rdna2/BUILD.json",
      "dst": ""
     },
     {
-     "src": "<your-path>/dev/sync-build/snap-rel0200-ovl/win-fn-hip-rdna2",
+     "src": "<your-path>/dev/sync-build/snap-rel0201-ovl/win-fn-hip-rdna2",
      "dst": "bin"
     }
    ],
@@ -564,11 +564,11 @@
      "dst": "bin"
     },
     {
-     "src": "<your-path>/dev/sync-build/rel0200-1209/buildjson-0200sp-clean/dist-buildjson-linux-1202-hip-rdna2/BUILD.json",
+     "src": "<your-path>/dev/sync-build/rel0201-1213/buildjson-0201-clean/dist-buildjson-linux-1202-hip-rdna2/BUILD.json",
      "dst": ""
     },
     {
-     "src": "<your-path>/dev/sync-build/snap-rel0200-ovl/lin-fn-hip-rdna2",
+     "src": "<your-path>/dev/sync-build/snap-rel0201-ovl/lin-fn-hip-rdna2",
      "dst": "bin"
     }
    ]
@@ -585,7 +585,7 @@
      "dst": "bin"
     },
     {
-     "src": "<your-path>/dev/sync-build/snap-rel0200-ovl/win-q4l-cuda13",
+     "src": "<your-path>/dev/sync-build/snap-rel0201-ovl/win-q4l-cuda13",
      "dst": "bin"
     }
    ],
@@ -610,7 +610,7 @@
      "dst": "bin"
     },
     {
-     "src": "<your-path>/dev/sync-build/snap-rel0200-ovl/lin-q4l-cuda13",
+     "src": "<your-path>/dev/sync-build/snap-rel0201-ovl/lin-q4l-cuda13",
      "dst": "bin"
     },
     {
@@ -631,7 +631,7 @@
      "dst": "bin"
     },
     {
-     "src": "<your-path>/dev/sync-build/snap-rel0200-ovl/win-q4l-cuda12",
+     "src": "<your-path>/dev/sync-build/snap-rel0201-ovl/win-q4l-cuda12",
      "dst": "bin"
     }
    ],
@@ -657,7 +657,7 @@
      "dst": "bin"
     },
     {
-     "src": "<your-path>/dev/sync-build/snap-rel0200-ovl/lin-q4l-cuda12",
+     "src": "<your-path>/dev/sync-build/snap-rel0201-ovl/lin-q4l-cuda12",
      "dst": "bin"
     },
     {
@@ -678,11 +678,11 @@
      "dst": "bin"
     },
     {
-     "src": "<your-path>/dev/sync-build/rel0200-1209/buildjson-0200sp-clean/dist-buildjson-1204-q4l-hip-rx9070/BUILD.json",
+     "src": "<your-path>/dev/sync-build/rel0201-1213/buildjson-0201-clean/dist-buildjson-1204-q4l-hip-rx9070/BUILD.json",
      "dst": ""
     },
     {
-     "src": "<your-path>/dev/sync-build/snap-rel0200-ovl/win-q4l-hip-rx9070",
+     "src": "<your-path>/dev/sync-build/snap-rel0201-ovl/win-q4l-hip-rx9070",
      "dst": "bin"
     }
    ],
@@ -708,11 +708,11 @@
      "dst": "bin"
     },
     {
-     "src": "<your-path>/dev/sync-build/rel0200-1209/buildjson-0200sp-clean/dist-buildjson-linux-1204-q4l-hip-rx9070/BUILD.json",
+     "src": "<your-path>/dev/sync-build/rel0201-1213/buildjson-0201-clean/dist-buildjson-linux-1204-q4l-hip-rx9070/BUILD.json",
      "dst": ""
     },
     {
-     "src": "<your-path>/dev/sync-build/snap-rel0200-ovl/lin-q4l-hip-rx9070",
+     "src": "<your-path>/dev/sync-build/snap-rel0201-ovl/lin-q4l-hip-rx9070",
      "dst": "bin"
     },
     {
@@ -733,11 +733,11 @@
      "dst": "bin"
     },
     {
-     "src": "<your-path>/dev/sync-build/rel0200-1209/buildjson-0200sp-clean/dist-buildjson-1204-q4l-hip-rdna3/BUILD.json",
+     "src": "<your-path>/dev/sync-build/rel0201-1213/buildjson-0201-clean/dist-buildjson-1204-q4l-hip-rdna3/BUILD.json",
      "dst": ""
     },
     {
-     "src": "<your-path>/dev/sync-build/snap-rel0200-ovl/win-q4l-hip-rdna3",
+     "src": "<your-path>/dev/sync-build/snap-rel0201-ovl/win-q4l-hip-rdna3",
      "dst": "bin"
     }
    ],
@@ -763,11 +763,11 @@
      "dst": "bin"
     },
     {
-     "src": "<your-path>/dev/sync-build/rel0200-1209/buildjson-0200sp-clean/dist-buildjson-linux-1204-q4l-hip-rdna3/BUILD.json",
+     "src": "<your-path>/dev/sync-build/rel0201-1213/buildjson-0201-clean/dist-buildjson-linux-1204-q4l-hip-rdna3/BUILD.json",
      "dst": ""
     },
     {
-     "src": "<your-path>/dev/sync-build/snap-rel0200-ovl/lin-q4l-hip-rdna3",
+     "src": "<your-path>/dev/sync-build/snap-rel0201-ovl/lin-q4l-hip-rdna3",
      "dst": "bin"
     },
     {
@@ -788,11 +788,11 @@
      "dst": "bin"
     },
     {
-     "src": "<your-path>/dev/sync-build/rel0200-1209/buildjson-0200sp-clean/dist-buildjson-1204-q4l-hip-rdna2/BUILD.json",
+     "src": "<your-path>/dev/sync-build/rel0201-1213/buildjson-0201-clean/dist-buildjson-1204-q4l-hip-rdna2/BUILD.json",
      "dst": ""
     },
     {
-     "src": "<your-path>/dev/sync-build/snap-rel0200-ovl/win-q4l-hip-rdna2",
+     "src": "<your-path>/dev/sync-build/snap-rel0201-ovl/win-q4l-hip-rdna2",
      "dst": "bin"
     }
    ],
@@ -818,11 +818,11 @@
      "dst": "bin"
     },
     {
-     "src": "<your-path>/dev/sync-build/rel0200-1209/buildjson-0200sp-clean/dist-buildjson-linux-1204-q4l-hip-rdna2/BUILD.json",
+     "src": "<your-path>/dev/sync-build/rel0201-1213/buildjson-0201-clean/dist-buildjson-linux-1204-q4l-hip-rdna2/BUILD.json",
      "dst": ""
     },
     {
-     "src": "<your-path>/dev/sync-build/snap-rel0200-ovl/lin-q4l-hip-rdna2",
+     "src": "<your-path>/dev/sync-build/snap-rel0201-ovl/lin-q4l-hip-rdna2",
      "dst": "bin"
     },
     {
@@ -901,8 +901,12 @@
      "dst": "node_modules"
     },
     {
-     "src": "<your-path>/QuantLab/release/app-1115/dsh-patches/pi-ai/transform-messages.js",
+     "src": "<your-path>/QuantLab/release/app-0201/dsh-patches/pi-ai/transform-messages.js",
      "as": "node_modules/@earendil-works/pi-ai/dist/api/transform-messages.js"
+    },
+    {
+     "src": "<your-path>/QuantLab/release/app-0201/dsh-patches/dsh-llm-pi-ai/index.js",
+     "as": "node_modules/@deepseek-ai/dsh-llm-pi-ai/lib/index.js"
     },
     {
      "src": "<your-path>/DeepSeekHarness/package.json"
@@ -911,11 +915,11 @@
      "src": "<your-path>/DeepSeekHarness/package-lock.json"
     },
     {
-     "src": "<your-path>/QuantLab/release/app-1115/dsh-plugins/dsh-rustxng",
+     "src": "<your-path>/QuantLab/release/app-0201/dsh-plugins/dsh-rustxng",
      "dst": "plugins/dsh-rustxng"
     },
     {
-     "src": "<your-path>/QuantLab/release/app-1115/dsh-plugins/dsh-compaction-sync",
+     "src": "<your-path>/QuantLab/release/app-0201/dsh-plugins/dsh-compaction-sync",
      "dst": "plugins/dsh-compaction-sync"
     }
    ],
@@ -943,8 +947,12 @@
      "dst": "node_modules"
     },
     {
-     "src": "<your-path>/QuantLab/release/app-1115/dsh-patches/pi-ai/transform-messages.js",
+     "src": "<your-path>/QuantLab/release/app-0201/dsh-patches/pi-ai/transform-messages.js",
      "as": "node_modules/@earendil-works/pi-ai/dist/api/transform-messages.js"
+    },
+    {
+     "src": "<your-path>/QuantLab/release/app-0201/dsh-patches/dsh-llm-pi-ai/index.js",
+     "as": "node_modules/@deepseek-ai/dsh-llm-pi-ai/lib/index.js"
     },
     {
      "src": "<your-path>/QuantLab/s2-linux/dsh/package.json"
@@ -953,11 +961,11 @@
      "src": "<your-path>/QuantLab/s2-linux/dsh/package-lock.json"
     },
     {
-     "src": "<your-path>/QuantLab/release/app-1115/dsh-plugins/dsh-rustxng",
+     "src": "<your-path>/QuantLab/release/app-0201/dsh-plugins/dsh-rustxng",
      "dst": "plugins/dsh-rustxng"
     },
     {
-     "src": "<your-path>/QuantLab/release/app-1115/dsh-plugins/dsh-compaction-sync",
+     "src": "<your-path>/QuantLab/release/app-0201/dsh-plugins/dsh-compaction-sync",
      "dst": "plugins/dsh-compaction-sync"
     }
    ],
@@ -974,7 +982,7 @@
    "optional": true,
    "from": [
     {
-     "src": "<your-path>/QuantLab/release/app-1115/publish/package-licenses"
+     "src": "<your-path>/QuantLab/release/app-0201/publish/package-licenses"
     }
    ]
   }

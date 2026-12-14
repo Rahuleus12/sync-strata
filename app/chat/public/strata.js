@@ -988,6 +988,9 @@ function openStrataSheet(opts) {
     lines.push(h("div", { class: "msel-note" }, have));
     lines.push(h("div", { class: `msel-note${m.fits ? "" : " fit-warn"}` }, m.fits
       ? tr("Runs fine on this PC", [I18n.num(Math.round(m.experts_gib * 10) / 10)])
+      // 0.2.1 #12 (12/13 engine 3; engine 1's nit of 12/12): the recommended row when no size fits is the fastest here even when its
+      // VRAM is short - the row said "slow" under the heading "{1} runs fastest on this PC."
+      : m.recommended && m.short === "vram" ? tr("This PC does not have enough VRAM for it, but it is still the fastest model here.")
       : m.short === "vram" ? tr("Slow on this PC (not enough VRAM)")
       // 12/12 (the person 10:4x through the manager): the row recommended when no size fits (the smallest body) reads part of it from the SSD
       // too, but it is the fastest here - only then this text

@@ -503,16 +503,34 @@ export async function summarizeSync(self, input, agent, signal) {
   // continues what the engine holds: cheap), and if that has no text either, dsh's own region request once.  Errors are as before.
   // C (11/30): a region request is priced and, when it does not fit the window, made in parts (regionCall)
   const window = await windowOf(self, target, signal);
-  let r = plan.mode === "region" ? await regionCall(self, options, input, window, policy.maxTokens) : await callOnce(self, options);
-  let how = plan.mode;
-  if (!r.hasText && plan.mode === "full") {
-    noteCompaction(self, `the full replay gave no summary text (${describeOutput(r)}); the same request once more`);
-    r = await callOnce(self, options);
-    how = "full, second try";
-    if (!r.hasText) {
-      noteCompaction(self, `the full replay gave no summary text again (${describeOutput(r)}); dsh's region request once`);
+  let r, how = plan.mode;
+  if (plan.mode === "region") r = await regionCall(self, options, input, window, policy.maxTokens);
+  else {
+    // 0.2.1 #8: a full replay cut at the cap is asked once more, shorter; cut again, the region (fullCall)
+    const f = await fullCall(self, options, policy.maxTokens);
+    if (f === undefined) {
       r = await regionCall(self, options, input, window, policy.maxTokens);   // C: priced, in parts when needed
-      how = "region, after two full replies without text";
+      how = "region, after two full replies at the output cap";
+    } else {
+      r = f.r;
+      how = f.how;
+      if (!r.hasText) {
+        noteCompaction(self, `the full replay gave no summary text (${describeOutput(r)}); the same request once more`);
+        let capped;
+        try {
+          r = await callOnce(self, f.options);
+          how = `${how}, second try`;
+        } catch (e) {
+          if (e?.code !== "MAX_TOKENS") throw e;
+          capped = e;
+        }
+        if (capped !== undefined || !r.hasText) {
+          noteCompaction(self, capped !== undefined ? `the second full try stopped at the output cap (${capStats(capped)}); dsh's region request once`
+            : `the full replay gave no summary text again (${describeOutput(r)}); dsh's region request once`);
+          r = await regionCall(self, options, input, window, policy.maxTokens);   // C: priced, in parts when needed
+          how = "region, after two full replies without text";
+        }
+      }
     }
   }
   if (!r.hasText) throw new Error("summarization produced no text summary content");
@@ -528,16 +546,83 @@ export async function summarizeSync(self, input, agent, signal) {
   };
 }
 
-/** One summarization call: its blocks, and whether they hold any summary text.  A finish error or an image throws, as in the base. */
+/** One summarization call: its blocks, and whether they hold any summary text.  A finish error or an image throws, as in the base.
+ *  0.2.1 #8 (12/13): the blocks are taken before the finish is looked at, so an answer cut at the token cap carries what it held
+ *  (error.rawOutput, error.usage) for capStats. */
 async function callOnce(self, options) {
   const assembler = new BlockAssembler();
   for await (const chunk of self.ctx.llm.stream(options)) assembler.push(chunk);
-  const error = finishError(assembler.finish);
-  if (error !== undefined) throw error;
   const rawOutput = assembler.blocks();
+  const error = finishError(assembler.finish);
+  if (error !== undefined) {
+    if (error.code === "MAX_TOKENS") {
+      // not enumerable (engine 2's review, low 1): the cut answer's text is for capStats only, and an error that leaves the plugin
+      // (a region request cut at the cap goes to dsh as in 0.2.0) must not carry it into whatever dsh writes about the error
+      Object.defineProperty(error, "rawOutput", { value: rawOutput, enumerable: false });
+      Object.defineProperty(error, "usage", { value: assembler.usage, enumerable: false });
+    }
+    throw error;
+  }
   if (contentHasImage(rawOutput)) throw new LlmError("compaction summary cannot contain image output", "UNSUPPORTED_CONTENT");
   const summary = rawOutput.filter((b) => b.type === "text");
   return { summary, rawOutput, usage: assembler.usage, hasText: summary.some((b) => b.text.trim().length > 0) };
+}
+
+// ------------------------------------------------------------------ 0.2.1 #8: a full replay cut at the token cap (12/13)
+// The author's decision (12/12 18:1x: the plan for the automatic-summary fix is OK; the server machine 12/12 17:46 - a full replay stopped at the cap and
+// the compaction failed): the same request once more with one added sentence on the instruction - the last answer reached the cap
+// N, keep the checkpoint within about N/2 tokens - and, if that is cut at the cap too, dsh's region request (C: priced, in parts).
+// maxTokens is not raised; the instruction's usual text does not change (the sentence is added only to the retry).  When an answer
+// is cut, one line of counts only goes to the log (noteCompaction): no text of the conversation or of the answer.
+
+/** The instruction message with the cap sentence added (the request is otherwise the same, so the engine reuses what it holds). */
+export function shorterOptions(options, cap) {
+  const messages = [...options.messages];
+  const last = messages[messages.length - 1];
+  const half = Math.max(256, Math.floor(cap / 2));
+  const note = `Your previous answer to this request reached the output limit of ${cap} tokens and was cut off before the checkpoint was complete. `
+    + `Write the checkpoint again, complete, within about ${half} tokens: terse bullets, the most important facts first, no repetition.`;
+  const content = Array.isArray(last?.content) ? [...last.content] : [{ type: "text", text: String(last?.content ?? "") }];
+  const i = content.findLastIndex((b) => b?.type === "text");
+  if (i >= 0) content[i] = { ...content[i], text: `${content[i].text}\n\n${note}` };
+  else content.push({ type: "text", text: note });
+  messages[messages.length - 1] = Object.freeze({ ...last, content });
+  return { ...options, messages };
+}
+
+/** Counts of an answer cut at the cap, for the log: output tokens, the reasoning's and the text's characters, how much of its tail
+ *  repeats what came before (the share of its last 20 non-empty lines that appeared earlier in it), and its "## " headings. */
+export function capStats(e) {
+  const blocks = Array.isArray(e?.rawOutput) ? e.rawOutput : [];
+  const reasoning = blocks.filter((b) => b?.type === "reasoning").map((b) => String(b.text ?? "")).join("");
+  const text = blocks.filter((b) => b?.type === "text").map((b) => String(b.text ?? "")).join("");
+  const body = text.trim() ? text : reasoning;
+  const lines = body.split("\n").map((l) => l.trim()).filter((l) => l.length > 0);
+  const tail = lines.slice(-20), before = lines.slice(0, Math.max(0, lines.length - 20));
+  const seen = new Set(before);
+  const rep = tail.length ? Math.round((100 * tail.filter((l, k) => seen.has(l) || tail.indexOf(l) < k).length) / tail.length) : 0;
+  const u = e?.usage ?? {};
+  const out = u.output ?? u.outputTokens ?? u.completionTokens;
+  return `output ${Number.isFinite(out) ? out : "?"} tokens, reasoning ${reasoning.length} chars, text ${text.length} chars, `
+    + `the last ${tail.length} lines repeat earlier ones ${rep}%, ${(text.match(/^## /gm) ?? []).length} headings`;
+}
+
+/** The full replay with the cap handled: {r, how, options} (options = the request that answered), or undefined to go to the region. */
+async function fullCall(self, options, cap) {
+  try {
+    return { r: await callOnce(self, options), how: "full", options };
+  } catch (e) {
+    if (e?.code !== "MAX_TOKENS") throw e;
+    const shorter = shorterOptions(options, cap);
+    noteCompaction(self, `the full replay stopped at the output cap ${cap} (${capStats(e)}); the same request once more, asked to stay within about ${Math.max(256, Math.floor(cap / 2))} tokens`);
+    try {
+      return { r: await callOnce(self, shorter), how: "full, asked shorter after the cap", options: shorter };
+    } catch (e2) {
+      if (e2?.code !== "MAX_TOKENS") throw e2;
+      noteCompaction(self, `the shorter full replay stopped at the output cap again (${capStats(e2)}); dsh's region request once`);
+      return undefined;
+    }
+  }
 }
 
 /** "reasoning 17 chars" / "a tool call" / "nothing": what an answer without summary text held. */

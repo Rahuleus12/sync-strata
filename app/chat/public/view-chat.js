@@ -27,6 +27,41 @@ function toolNote(calls) {
 // 11/27 (Sync-Strata 0.2.0, m1127-gui-timestamp): when a message was written (dsh's event time): the time today, with the day
 // before today, with the year in another year.  Numbers only, in the page's language (Intl).
 // 0.2.0（11/27 13:2x 本人）: to the second - today "5:08:42", another day "11/26(水) 5:08:42" (the page's language decides 12 / 24 hours)
+// 0.2.1 #11 (12/13 engine 3; serve's strata_stop_reason, engine 1): dsh says "the output limit" for every reply the engine ended with
+// finish_reason "length", also when the engine stopped it for repeating, for thinking in circles or for a broken value.  The session
+// proxy notes those reasons per chat (GET /m/strata/stops) when the stream ends, just before dsh writes the turn's end; a "stopped"
+// marker takes the newest note from at most 15 s before its turn's end (2 s of slack after it) and says the real reason instead
+// (engine 2's low 1: a wider window gave a later plain output-limit stop the earlier reason).  Nothing noted (other reasons, an older
+// proxy, a chat from before): the marker stays as it was.
+const StopWhy = (() => {
+  const TEXT = {
+    repeat: "Stopped because the same words kept repeating",
+    reasoning_loop: "Stopped because the thinking kept going round in circles",
+    nonfinite: "Stopped because a calculated value broke. The next message reads the chat again from the start",
+  };
+  const cache = new Map();   // sessionId -> {at, p}: one fetch serves the markers drawn together
+  function list(sid) {
+    const c = cache.get(sid);
+    if (c && Date.now() - c.at < 1500) return c.p;
+    const p = fetch(`/m/strata/stops?chats=${encodeURIComponent(sid)}`, { headers: { "x-dsh-mobile": "1" }, credentials: "same-origin", cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null)).then((b) => (b && b.chats && b.chats[sid]) || []).catch(() => []);
+    cache.set(sid, { at: Date.now(), p });
+    return p;
+  }
+  function fill(sid, time, el) {
+    if (!sid || !time || !el) return;
+    list(sid).then((stops) => {
+      let best = null;
+      for (const s of stops) {
+        const at = (s && s.at) || 0;
+        if (at <= time + 2000 && time - at <= 15000 && TEXT[s.reason] && (!best || at > best.at)) best = s;
+      }
+      if (best) el.textContent = tr(TEXT[best.reason]);
+    });
+  }
+  return { fill, TEXT };
+})();
+
 let stampFmt = null;
 const stampTime = (ms) => {
   if (!stampFmt || stampFmt.lang !== I18n.lang) stampFmt = { lang: I18n.lang, f: new Intl.DateTimeFormat(I18n.locale, { hour: "numeric", minute: "2-digit", second: "2-digit" }) };
@@ -412,7 +447,11 @@ function ChatView(go, sessionId, subInfo) {
         const k = d.reason && d.reason.kind;
         if (k === "error") return [h("div", { class: "marker bad" }, tr("Stopped with an error: {0}", [seatCheck((d.reason.error && d.reason.error.message) || "")]))];
         if (k === "aborted" || k === "interrupted") return [h("div", { class: "marker" }, tr("Stopped"))];
-        if (k === "max-tokens") return [h("div", { class: "marker bad" }, tr("Stopped at the output limit for one reply"))];
+        if (k === "max-tokens") {
+          const mk = h("div", { class: "marker bad" }, tr("Stopped at the output limit for one reply"));
+          StopWhy.fill(sessionId, e.time, mk);   // 0.2.1 #11: the engine's own reason, when it noted one
+          return [mk];
+        }
         return [];
       }
       // 11/2: subagents started by a workflow (the workflow tool) have no subagent tool row of their own

@@ -1,5 +1,5 @@
 """  python refusal_guard.py feed <feed> [--prev <feed>] [--base Qwen4-35B-A3B ...]   (rc 1 when a problem is found)
-12/07 engine 3 (the manager 09:56; the person's word 09:55 as relayed: "4 点も仕上げに入れてほしい"): a DRAFT for 0.2.0, nothing in
+12/07 engine 3 (the manager 09:56; the author's decision 09:55 as relayed: the four fixes go into the finish too): a DRAFT for 0.2.0, nothing in
 app-1115 or any install changed.  The four fixes of the uncensor-upgrade audit (12/07) section 4, as plain functions
 (stdlib only) that sync_launch.py / sync.py / the release checks would call.  Where each one goes: PATCHES-1207.md.
 

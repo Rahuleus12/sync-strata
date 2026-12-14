@@ -661,5 +661,12 @@
  "s0667": "Words you wrote in the request are kept.",
  "s0668": "Download the picture-reading part ({0}, optional)",
  "s0669": "{1} runs fastest on this PC.",
- "s0670": "This PC reads part of it from the SSD, but it is still the fastest model here."
+ "s0670": "This PC reads part of it from the SSD, but it is still the fastest model here.",
+ "s0671": "This PC does not have enough VRAM for it, but it is still the fastest model here.",
+ "s0672": "Long context was not used at the last start. It needs {0} GB of RAM or more (this PC has {1} GB).",
+ "s0673": "Long context was not used at the last start. It works with {0} only.",
+ "s0674": "Long context was not used at the last start. Not enough RAM and VRAM.",
+ "s0675": "Stopped because the same words kept repeating",
+ "s0676": "Stopped because the thinking kept going round in circles",
+ "s0677": "Stopped because a calculated value broke. The next message reads the chat again from the start"
 }
