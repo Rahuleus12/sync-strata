@@ -24,7 +24,16 @@ const Setup = (() => {
     return b;
   }
 
-  function openSettingsSheet() {
+  function modelDirectoryShortcut() {
+    const button = h("button", { class: "btn wide-in ghost hidden", type: "button",
+      onclick: () => openSettingsSheet({ directoryOnly: true }) }, tr("Model directory"));
+    settingsCall().then((cur) => {
+      if (cur.models_directory?.configurable) button.classList.remove("hidden");
+    }, () => {});
+    return button;
+  }
+
+  function openSettingsSheet({ directoryOnly = false } = {}) {
     const body = h("div", { class: "set-body" }, h("div", { class: "sheet-note muted" }, tr("Reading the settings…")));
     const note = h("div", { class: "sheet-note muted" }, tr("Takes effect from the next start."));
     let cur = null;
@@ -77,6 +86,10 @@ const Setup = (() => {
     }
     function render() {
       if (!cur) return;
+      if (directoryOnly) {
+        body.replaceChildren(modelDirectory() || h("div", { class: "sheet-note muted" }, tr("Model directory cannot be changed here.")));
+        return;
+      }
       if (cur.settings && cur.settings.ram_squeeze == null) cur.settings.ram_squeeze = "auto";   // 11/16: not set = the default, on
       if (cur.settings && cur.settings.refusal_reduction == null) cur.settings.refusal_reduction = "off";   // 11/20 0.1.3: not set = off
       // 11/16 本人: the phone connection moved out of here to its own icon on the session list (Remote.openSheet)
@@ -111,8 +124,8 @@ const Setup = (() => {
       }
       render();
     }
-    openSheet([h("div", { class: "sheet-title" }, tr("Strata settings")), note, body]);   // 11/20 0.1.3 本人: 題は「Strata の設定」
-    (Spec.v ? Promise.resolve() : Spec.load()).then(() => settingsCall(null)).then((b) => { cur = b; render(); }, (e) => body.replaceChildren(h("div", { class: "sheet-note fit-warn" }, e.message)));
+    openSheet([h("div", { class: "sheet-title" }, directoryOnly ? tr("Model directory") : tr("Strata settings")), directoryOnly ? null : note, body]);
+    (directoryOnly || Spec.v ? Promise.resolve() : Spec.load()).then(() => settingsCall()).then((b) => { cur = b; render(); }, (e) => body.replaceChildren(h("div", { class: "sheet-note fit-warn" }, e.message)));
   }
 
   // --- stop: Strata only, or everything ---
@@ -239,7 +252,7 @@ const Setup = (() => {
       timer = setTimeout(poll, Models.list && (Models.list.active || (Models.list.queue || []).length) ? 1000 : 3000);
     }
     later.onclick = () => sh.close();
-    const sh = openSheet([title, intro, list, free, all, later], {
+    const sh = openSheet([title, intro, list, free, all, Models.list?.launcher ? modelDirectoryShortcut() : null, later], {
       onClose: () => { closed = true; guideOpen = false; clearTimeout(timer); try { sessionStorage.setItem("dsh-setup-later", "1"); } catch { /* private */ } },
     });
     render();
@@ -258,5 +271,5 @@ const Setup = (() => {
   Store.on((topic) => { if (topic === "conn") maybeGuide(); });
   setTimeout(maybeGuide, 1500);
 
-  return { openSettingsSheet, openStopSheet, openGuide, settingsCall, launcher: () => !!(Models.list && Models.list.launcher) };
+  return { openSettingsSheet, openStopSheet, openGuide, settingsCall, modelDirectoryShortcut, launcher: () => !!(Models.list && Models.list.launcher) };
 })();
