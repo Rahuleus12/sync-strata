@@ -460,6 +460,40 @@
    "default_r": null,
    "dspark_n": 3,
    "note": "Unsloth の Mainline_Support の物（mainline llama.cpp の並び．同じ置き場の根の GGUF は別の並びで読めない）．docs/INKLING2.md"
+  },
+  {
+   "id": "nemochonk-nano-compact",
+   "name": "NemoChonk Nano Compact",
+   "match": "nemochonk",
+   "engine": "strata",
+   "description": {
+    "ja": "Mistral の NemoChonk Nano（95B の MoE，1 token に 6.7B）の Strata の pack。文脈 1M、画像も。VRAM 10GB と RAM 32GB から",
+    "en": "Strata pack of Mistral's NemoChonk Nano (95B MoE, 6.7B active per token). 1M context, images too. From 10 GB of VRAM and 32 GB of RAM",
+    "zh": "Mistral 的 NemoChonk Nano（95B MoE，每 token 激活 6.7B）的 Strata 包。1M 上下文，支持图像。10GB 显存 + 32GB 内存起步"
+   },
+   "hf": {
+    "repo": "strata-engine/NemoChonk-Nano-95B-A7B-Preview-Strata",
+    "revision": "d0bfcb0caf0f74feb6537c84bc82a1efff98fb36",
+    "repo_type": "model"
+   },
+   "files": [
+    {
+     "path": "NemoChonk-Nano-95B-A7B-Compact.strata",
+     "bytes": 38153666560,
+     "sha256": "27d479070590101277acbeed0efdc0c525b0ee06bbc5b14d464e208560a60812"
+    }
+   ],
+   "local_dir": "nemochonk-nano-compact",
+   "experts_gib": 35.54,
+   "fits_ram_gib": 32,
+   "default_r": null,
+   "needs": [
+    "nemo-tokenizer",
+    "nemo-dmtp5",
+    "nemo-vision"
+   ],
+   "pending": true,
+   "note": "12/20 Strata の pack（Mistral の NemoChonk-Nano-95B-A7B-Preview．95.2B の MoE で 1 token に 6.7B 動く）．置き場は strata-engine/NemoChonk-Nano-95B-A7B-Preview-Strata（revision d0bfcb0caf0f74feb6537c84bc82a1efff98fb36．大きさと sha256 は根の SHA256SUMS.txt と tokenizer/SHA256SUMS.txt から書いた）．Compact は 38.15 GB（35.53 GiB．experts 2.92 bpw）で RAM 32 GB と VRAM 10 GB から（README の表）．文脈は最大 1,048,576，画は Vision の部品，速さは DMTP5 の部品．動くのは upstream 0.2.35 以降のエンジンで，launcher の kit にまだ無いので pending（engine は「strata」の印で，kit を入れる時に直す）．experts_gib は pack 全体の見込み（35.54 GiB）．Ultra（50.70 GB）は足す時に別の行に．pending は kit で確かめた後に外す"
   }
  ],
  "shared": [
@@ -759,6 +793,109 @@
     "inkling-2-mini"
    ],
    "note": "Inkling 2 Mini の 2 つのモデルが使う（llama.cpp #32218 の形）．無くても動く（書く速さが 3 割ほど落ちる）．only_for のモデルのダウンロードのときだけ落とす"
+  },
+  {
+   "id": "nemo-tokenizer",
+   "name": "NemoChonk のトークナイザー（Mistral の tekken）",
+   "role": [
+    "tokenizer"
+   ],
+   "hf": {
+    "repo": "strata-engine/NemoChonk-Nano-95B-A7B-Preview-Strata",
+    "revision": "d0bfcb0caf0f74feb6537c84bc82a1efff98fb36",
+    "repo_type": "model"
+   },
+   "local_dir": "nemochonk-shared",
+   "files": [
+    {
+     "path": "tokenizer/tekken.json",
+     "bytes": 33528416,
+     "sha256": "27aeaa4a09f008272de4fb4636d39e11822ac0fe6b6c7431344a191d8f1bb70c"
+    },
+    {
+     "path": "tokenizer/tokenizer.json",
+     "bytes": 22176222,
+     "sha256": "d1a79d6979bfe8037c6ef5cb42812ce9e0740261cdcdcd3e42e6e0d7d81547e3"
+    },
+    {
+     "path": "tokenizer/chat_template.jinja",
+     "bytes": 3117,
+     "sha256": "e4e23e1b23855c04f60e1b70371cf91e6d1f925e7e720b816a5df4ec5bcbf093"
+    },
+    {
+     "path": "tokenizer/config.json",
+     "bytes": 3408,
+     "sha256": "3fd9a94bfee93cfed66adb442b2913a5d5e63e38f86b3abd17476aa395ce4ef6"
+    },
+    {
+     "path": "tokenizer/generation_config.json",
+     "bytes": 168,
+     "sha256": "cb53cc295b30798eca63e152db641fd89ef51bc06908fb1d99327d1a90998906"
+    },
+    {
+     "path": "tokenizer/params.json",
+     "bytes": 3908,
+     "sha256": "71eac6d54e6636845b090254b840e7950992e0be5ff4a0fe0ef5e8fa03b4a297"
+    },
+    {
+     "path": "tokenizer/preprocessor_config.json",
+     "bytes": 424,
+     "sha256": "68d5667bc45bbb31d39b02bd73f6a566e16876c082246c10c9dda89b66da125e"
+    },
+    {
+     "path": "tokenizer/tokenizer_config.json",
+     "bytes": 237,
+     "sha256": "2d171e0b4de9e8064a80bd6a4e3b50e419d32dff0bc2b1a84581bfda941e9347"
+    }
+   ],
+   "pending": true,
+   "note": "12/20 NemoChonk の共通の部品（melc-tokenizer と同じ付け方）．ファイル・大きさ・sha256 は置き場の tokenizer/SHA256SUMS.txt（revision d0bfcb0…）から．pending は kit で確かめた後に外す"
+  },
+  {
+   "id": "nemo-dmtp5",
+   "name": "NemoChonk の下書きの層（DMTP5）",
+   "role": [
+    "--mtp"
+   ],
+   "hf": {
+    "repo": "strata-engine/NemoChonk-Nano-95B-A7B-Preview-Strata",
+    "revision": "d0bfcb0caf0f74feb6537c84bc82a1efff98fb36",
+    "repo_type": "model"
+   },
+   "local_dir": "nemochonk-shared",
+   "files": [
+    {
+     "path": "NemoChonk-Nano-95B-A7B-DMTP5.strata",
+     "bytes": 1075544064,
+     "sha256": "af6e03223b72cf7533fee38bd378751f35c94bb081b6051ea75d68ab227aa86a"
+    }
+   ],
+   "pending": true,
+   "optional": true,
+   "note": "12/20 NemoChonk の下書きの層（元の 3 token の MTP の頭を 5 歩に伸ばす．greedy の答えは無い時と 1 token も違わない＝README）．無くても動く（書く速さだけ）．role（--mtp）は kit を入れる時に確かめる"
+  },
+  {
+   "id": "nemo-vision",
+   "name": "NemoChonk の画像の部品（Vision）",
+   "role": [
+    "vision.mmproj"
+   ],
+   "hf": {
+    "repo": "strata-engine/NemoChonk-Nano-95B-A7B-Preview-Strata",
+    "revision": "d0bfcb0caf0f74feb6537c84bc82a1efff98fb36",
+    "repo_type": "model"
+   },
+   "local_dir": "nemochonk-shared",
+   "files": [
+    {
+     "path": "NemoChonk-Nano-95B-A7B-Vision.strata",
+     "bytes": 1742110720,
+     "sha256": "61441ddcea8bba6e78495407f3e85ce6b2d04b9c15a16012b664d32c4b7259bf"
+    }
+   ],
+   "pending": true,
+   "optional": true,
+   "note": "12/20 NemoChonk の画像の部品（vision.mmproj の役割．melc-mmproj と同じ付け方）．無くても動く（画の入力だけ）"
   }
  ],
  "note_shared": "11/15 app1115: 共通の部品（どのモデルにも要る物）．hf.repo が空のものは置き場が未定（作者が決める．それまではダウンロードできず，手元にあるかだけ見る）．sha256 があれば落とした後にそれで確かめ，無ければ大きさだけ．optional は無くても起動できる物．",
