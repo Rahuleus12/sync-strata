@@ -54,8 +54,18 @@ const inklingId = (model) => {
   return INKLING_NAMES.has(id) ? id : null;
 };
 
+// 12/20: NemoChonk (Mistral 5 Nano) runs on its own engine kit (upstream Strata's strata-nemochonk): like an Inkling variant, its
+// running model is the one route offered (the catalog's id is the served name)
+const NEMOCHONK_NAMES = new Map([
+  ["nemochonk-nano-compact", "NemoChonk Nano Compact"],
+]);
+const nemochonkId = (model) => {
+  const id = String(model || "").toLowerCase();
+  return NEMOCHONK_NAMES.has(id) ? id : null;
+};
+
 function localModelName(model) {
-  return INKLING_NAMES.get(inklingId(model)) || qwenModelName(model) || model;
+  return INKLING_NAMES.get(inklingId(model)) || NEMOCHONK_NAMES.get(nemochonkId(model)) || qwenModelName(model) || model;
 }
 
 function runningChatModel() {
@@ -64,9 +74,9 @@ function runningChatModel() {
 }
 
 function defaultChatRoute(fallback) {
-  const id = inklingId(runningChatModel());
-  const route = id && { provider: "strata", model: id };
-  return route && Store.modelInfo(route) ? route : fallback;
+  const route = (id) => id && { provider: "strata", model: id };
+  const own = route(inklingId(runningChatModel())) || route(nemochonkId(runningChatModel()));
+  return own && Store.modelInfo(own) ? own : fallback;
 }
 
 // The API can serve requests addressed to a different model name. Don't silently send a chat to the wrong variant.
@@ -74,12 +84,17 @@ function chatRouteProblem(sel) {
   if (sel && sel.provider !== "strata") return "";
   const running = runningChatModel();
   const inkling = inklingId(running);
-  const selected = sel && inklingId(sel.model);
+  const nemo = nemochonkId(running);
+  const own = inkling || nemo;                 // the running engine model with one route of its own (an Inkling variant, NemoChonk)
+  const selected = sel && (inklingId(sel.model) || nemochonkId(sel.model));
   if (strataJobRunning()) return tr("Wait for the local model operation to finish, then send again.");
   if (inkling && !Store.modelInfo({ provider: "strata", model: inkling })) {
     return tr("This Inkling variant is not in the chat catalog. Try reloading, or switch the local model.");
   }
-  if ((inkling || selected) && inkling !== selected) {
+  if (nemo && !Store.modelInfo({ provider: "strata", model: nemo })) {
+    return tr("This model is not in the chat catalog. Try reloading, or switch the local model.");
+  }
+  if ((own || selected) && own !== (selected || null)) {
     return tr("This chat route does not match the running model. Open Choose a model to change the chat route or switch the local model.");
   }
   return "";
@@ -157,7 +172,7 @@ const NewEffort = {
 function newSessionSelection() {
   const cfg = (typeof DSH_CONFIG !== "undefined" && DSH_CONFIG.newSessionModel) || null;
   const base = defaultChatRoute(cfg && Store.modelInfo(cfg) ? cfg : Store.selection(null));   // the exact running Inkling variant wins over dsh's fallback
-  const rec = inklingId(base && base.model) ? null : Spec.rec(shownPackRow());   // no Qwen recommendation while an Inkling runs
+  const rec = inklingId(base && base.model) || nemochonkId(base && base.model) ? null : Spec.rec(shownPackRow());   // no Qwen recommendation while an Inkling or a NemoChonk runs
   const recSel = rec != null && SHOWN_R.includes(Number(rec)) ? { provider: (cfg && cfg.provider) || "strata", model: `strata-r${Number(rec)}` } : null;
   const pick = recSel && Store.modelInfo(recSel) ? recSel : base;
   if (!pick) return null;
@@ -570,6 +585,7 @@ function openModelSheet(getSelection, onSelect) {
     const st = Store.S.strata;
     const running = runningChatModel();
     const inkling = inklingId(running);
+    const nemo = nemochonkId(running);   // 12/20: NemoChonk: the one route of the running model, as an Inkling variant
     const qwen = qwenModelName(running);
     const working = strataJobRunning();
     const active = working ? tr("A local model operation is in progress.")
@@ -589,7 +605,7 @@ function openModelSheet(getSelection, onSelect) {
 
     const packRow = shownPackRow();   // 12/08: the row of the pack shown marks the route recommended for this PC (Melc's own R)
     const shown = (cat?.groups || []).filter((g) => g.id === "strata" && allowedProviders().includes(g.id))
-      .flatMap((g) => g.models.filter((m) => inkling ? m.id === inkling : qwen && SHOWN_R.includes(rankOf(m))))
+      .flatMap((g) => g.models.filter((m) => inkling ? m.id === inkling : nemo ? m.id === nemo : qwen && SHOWN_R.includes(rankOf(m))))
       .sort((a, b) => (rankOf(b) ?? -1) - (rankOf(a) ?? -1));
     const isCur = (m) => current?.provider === "strata" && current.model === m.id;
     const curM = shown.find(isCur);
@@ -607,7 +623,7 @@ function openModelSheet(getSelection, onSelect) {
           NewEffort.remember(eff);   // 12/09 (fix 2): the effort of the session now, for the next new session
           onSelect({ provider: "strata", model: m.id, ...(eff ? { reasoningEffort: eff } : {}) });
         } }, h("div", { class: "msel-text" },
-          h("div", { class: "msel-name" }, inkling ? INKLING_NAMES.get(inkling) : `${qwen} ${rLabel(r)}`,
+          h("div", { class: "msel-name" }, inkling ? INKLING_NAMES.get(inkling) : nemo ? NEMOCHONK_NAMES.get(nemo) : `${qwen} ${rLabel(r)}`,
             qwen && Spec.v && Spec.rec(packRow) === r ? h("span", { class: "model-tags" }, recTag()) : null),
           qwen ? h("div", { class: "msel-note" }, MODEL_NOTES()[m.id]) : null),
         isCur(m) ? h("span", { class: "msel-check", html: ICONS.check }) : null);

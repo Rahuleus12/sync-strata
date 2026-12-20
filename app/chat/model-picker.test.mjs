@@ -128,6 +128,29 @@ test('the picker and new-chat default require the exact running Inkling variant 
   assert.deepEqual(defaultRoute(), fallback);
 });
 
+test('a running NemoChonk (its own engine kit) offers only its own route, never a Qwen rank', () => {
+  const u = ui();
+  const nemo = 'nemochonk-nano-compact';
+  u.S.strata = running(nemo);
+  u.choose({ ...route('strata-r4'), reasoningEffort: 'low' });
+  assert.deepEqual(routeButtons(u.sheet()), []);                          // not in the chat catalog: no route at all
+  assert.match(u.sheet().textContent, /not in the chat catalog/);
+
+  u.S.catalog.groups[0].models.push({ id: nemo, reasoning: { defaultEffort: 'high', efforts: [{ id: 'low' }, { id: 'high' }] } });
+  u.choose({ ...route('strata-r4'), reasoningEffort: 'low' });
+  assert.deepEqual(routeButtons(u.sheet()).map((row) => byClass(row, 'msel-name').textContent), ['NemoChonk Nano Compact']);
+  assert.doesNotMatch(u.sheet().textContent, /Sync-S R\d/);
+  assert.match(u.sheet().textContent, /Running model: NemoChonk Nano Compact/);
+  assert.match(json(u.get('chatRouteProblem')(route('strata-r7'))), /does not match the running model/);
+  assert.equal(json(u.get('chatRouteProblem')(route(nemo))), '');
+  assert.deepEqual(json(u.get('defaultChatRoute')(route('strata-r4'))), route(nemo));
+
+  routeButtons(u.sheet())[0].click();
+  // the session's effort (low) is one the model has: kept with the route; only the effort is remembered (/m/settings), no engine request
+  assert.deepEqual(u.changes, [{ provider: 'strata', model: nemo, reasoningEffort: 'low' }]);
+  assert.ok(u.requests.every((r) => r === '/m/settings'));
+});
+
 test('the manager blocks starts until the selected model is ready, without requiring optional files', async () => {
   const u = ui();
   const m = u.list.models.find((model) => model.id === uncensored);

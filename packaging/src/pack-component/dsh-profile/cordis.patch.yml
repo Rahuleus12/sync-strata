@@ -88,6 +88,13 @@
             contextWindow: 262144
             maxTokens: 65536
             input: [ text ]
+          # 12/20: NemoChonk Nano Compact (Mistral 5 Nano) runs on its own engine kit (the catalog's nemochonk-nano-compact);
+          # pictures are read by the Vision shard when it is installed (the serve takes image= per picture)
+          - id: nemochonk-nano-compact
+            name: NemoChonk Nano Compact (Sync-Strata)
+            contextWindow: 262144
+            maxTokens: 65536
+            input: [ text, image ]
 - id: agent-default-model
   config:
     provider: strata

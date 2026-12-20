@@ -464,6 +464,7 @@
   {
    "id": "nemochonk-nano-compact",
    "name": "NemoChonk Nano Compact",
+   "model_name": "nemochonk-nano-compact",
    "match": "nemochonk",
    "engine": "strata",
    "description": {
@@ -492,8 +493,8 @@
     "nemo-dmtp5",
     "nemo-vision"
    ],
-   "pending": true,
-   "note": "12/20 Strata の pack（Mistral の NemoChonk-Nano-95B-A7B-Preview．95.2B の MoE で 1 token に 6.7B 動く）．置き場は strata-engine/NemoChonk-Nano-95B-A7B-Preview-Strata（revision d0bfcb0caf0f74feb6537c84bc82a1efff98fb36．大きさと sha256 は根の SHA256SUMS.txt と tokenizer/SHA256SUMS.txt から書いた）．Compact は 38.15 GB（35.53 GiB．experts 2.92 bpw）で RAM 32 GB と VRAM 10 GB から（README の表）．文脈は最大 1,048,576，画は Vision の部品，速さは DMTP5 の部品．動くのは upstream 0.2.35 以降のエンジンで，launcher の kit にまだ無いので pending（engine は「strata」の印で，kit を入れる時に直す）．experts_gib は pack 全体の見込み（35.54 GiB）．Ultra（50.70 GB）は足す時に別の行に．pending は kit で確かめた後に外す"
+   "pending": false,
+   "note": "12/20 Strata の pack（Mistral の NemoChonk-Nano-95B-A7B-Preview．95.2B の MoE で 1 token に 6.7B 動く）．置き場は strata-engine/NemoChonk-Nano-95B-A7B-Preview-Strata（revision d0bfcb0caf0f74feb6537c84bc82a1efff98fb36．大きさと sha256 は根の SHA256SUMS.txt と tokenizer/SHA256SUMS.txt から書いた）．Compact は 38.15 GB（35.53 GiB．experts 2.92 bpw）で RAM 32 GB と VRAM 10 GB から（README の表）．文脈は最大 1,048,576，画は Vision の部品，速さは DMTP5 の部品．動くのは upstream Strata 0.2.35 のエンジン（strata-nemochonk + ncx）: この fork のエンジンには形が無いので，upstream の物を別のキットにして動かす（engine は「strata」の印．tools/build_nemochonk_kit.sh で組み，tools/install_nemochonk_kit.sh で入れる．起動は sync_launch.py の nemochonk_up: 引数は upstream 自身の plan (キットの strata_control.nemochonk_fit.launch_plan)，serve はキットの物（tokenizer-serve/ を書く)．pack・DMTP5・Vision・tokenizer は同じフォルダーに置く（upstream の companion_of / tokenizer_dir_of と同じ並び）．12/20 キットを組んで --dry まで確かめた．読み込み・生成は GPU のドライバーのある所で確かめる（実機の検証はまだ）．experts_gib は pack 全体の見込み（35.54 GiB）．Ultra（50.70 GB）は足す時に別の行に"
   }
  ],
  "shared": [
@@ -805,7 +806,7 @@
     "revision": "d0bfcb0caf0f74feb6537c84bc82a1efff98fb36",
     "repo_type": "model"
    },
-   "local_dir": "nemochonk-shared",
+   "local_dir": "nemochonk-nano-compact",
    "files": [
     {
      "path": "tokenizer/tekken.json",
@@ -848,8 +849,8 @@
      "sha256": "2d171e0b4de9e8064a80bd6a4e3b50e419d32dff0bc2b1a84581bfda941e9347"
     }
    ],
-   "pending": true,
-   "note": "12/20 NemoChonk の共通の部品（melc-tokenizer と同じ付け方）．ファイル・大きさ・sha256 は置き場の tokenizer/SHA256SUMS.txt（revision d0bfcb0…）から．pending は kit で確かめた後に外す"
+   "pending": false,
+   "note": "12/20 NemoChonk の共通の部品（melc-tokenizer と同じ付け方）．ファイル・大きさ・sha256 は置き場の tokenizer/SHA256SUMS.txt（revision d0bfcb0…）から．12/20 キットが入ったので pending を外した"
   },
   {
    "id": "nemo-dmtp5",
@@ -862,7 +863,7 @@
     "revision": "d0bfcb0caf0f74feb6537c84bc82a1efff98fb36",
     "repo_type": "model"
    },
-   "local_dir": "nemochonk-shared",
+   "local_dir": "nemochonk-nano-compact",
    "files": [
     {
      "path": "NemoChonk-Nano-95B-A7B-DMTP5.strata",
@@ -870,9 +871,9 @@
      "sha256": "af6e03223b72cf7533fee38bd378751f35c94bb081b6051ea75d68ab227aa86a"
     }
    ],
-   "pending": true,
+   "pending": false,
    "optional": true,
-   "note": "12/20 NemoChonk の下書きの層（元の 3 token の MTP の頭を 5 歩に伸ばす．greedy の答えは無い時と 1 token も違わない＝README）．無くても動く（書く速さだけ）．role（--mtp）は kit を入れる時に確かめる"
+   "note": "12/20 NemoChonk の下書きの層（元の 3 token の MTP の頭を 5 歩に伸ばす．greedy の答えは無い時と 1 token も違わない＝README）．無くても動く（書く速さだけ）．role（--mtp）は kit を入れる時に確かめる．12/20: pack と同じフォルダー（nemochonk-nano-compact）に置く"
   },
   {
    "id": "nemo-vision",
@@ -885,7 +886,7 @@
     "revision": "d0bfcb0caf0f74feb6537c84bc82a1efff98fb36",
     "repo_type": "model"
    },
-   "local_dir": "nemochonk-shared",
+   "local_dir": "nemochonk-nano-compact",
    "files": [
     {
      "path": "NemoChonk-Nano-95B-A7B-Vision.strata",
@@ -893,9 +894,9 @@
      "sha256": "61441ddcea8bba6e78495407f3e85ce6b2d04b9c15a16012b664d32c4b7259bf"
     }
    ],
-   "pending": true,
+   "pending": false,
    "optional": true,
-   "note": "12/20 NemoChonk の画像の部品（vision.mmproj の役割．melc-mmproj と同じ付け方）．無くても動く（画の入力だけ）"
+   "note": "12/20 NemoChonk の画像の部品（vision.mmproj の役割．melc-mmproj と同じ付け方）．無くても動く（画の入力だけ）．12/20: pack と同じフォルダー（nemochonk-nano-compact）に置く"
   }
  ],
  "note_shared": "11/15 app1115: 共通の部品（どのモデルにも要る物）．hf.repo が空のものは置き場が未定（作者が決める．それまではダウンロードできず，手元にあるかだけ見る）．sha256 があれば落とした後にそれで確かめ，無ければ大きさだけ．optional は無くても起動できる物．",

@@ -701,5 +701,6 @@
  "s0707": "Chat routes",
  "s0708": "Chat route: {0}",
  "s0709": "No local model is running.",
- "s0710": "Local model status unavailable."
+ "s0710": "Local model status unavailable.",
+ "s0711": "This model is not in the chat catalog. Try reloading, or switch the local model."
 }
