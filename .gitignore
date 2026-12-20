@@ -1,2 +1,5 @@
 # tools/build_inkling_kit.sh (the engine build tree and the Inkling kit)
 /build/
+
+# the cargo build tree of the desktop shell: binaries of hundreds of MB, never commit it
+/app/shell/src-tauri/target/
