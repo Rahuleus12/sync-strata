@@ -20,6 +20,20 @@ xet（HF の新しい配り方）は既定で使わない（一覧の use_xet）
 """
 import argparse, hashlib, json, os, shutil, sys, threading, time
 
+# 12/20: the lines the page shows, in the launcher's language: SYNC_LANG=en (set by the desktop shell from the ui_lang setting, the
+# way sync_i18n decides) gives English, anything else Japanese as before.
+EN = (os.environ.get("SYNC_LANG") or "").strip().lower() == "en"
+
+# 12/20: the downloader is online by definition.  HF_HUB_OFFLINE=1 in its environment (a bundle's launch.sh keeps the ENGINE off
+# Hugging Face with it, and a relay started before it learned to drop the variable hands it down) makes huggingface_hub refuse
+# every download before any request is made (OfflineModeIsEnabled, shown as "could not connect").  huggingface_hub reads the
+# variable when it is imported, so it is removed here, before that can happen.
+os.environ.pop("HF_HUB_OFFLINE", None)
+
+
+def _t(en, ja):
+    return en if EN else ja
+
 
 # 11/15 係 C: Hugging Face のトークンの置き場はアプリ専用（中継が --hf-home SYNC_HOME\hf を渡す）．PC 全体のログインの置き場
 # （~/.cache/huggingface・環境変数 HF_TOKEN）は使わない・読まない．トークンは表示・記録しない．
@@ -39,7 +53,7 @@ def _token_main(argv):
     home = get("--hf-home")
     say = lambda d: print(json.dumps(d, ensure_ascii=False), flush=True)
     if act not in ("status", "set", "clear") or not home:
-        say({"ok": False, "error": "使い方: token status|set|clear --hf-home DIR"})
+        say({"ok": False, "error": _t("Usage: token status|set|clear --hf-home DIR", "使い方: token status|set|clear --hf-home DIR")})
         return 2
     _app_hf_env(home)
     if get("--endpoint"):
@@ -58,7 +72,7 @@ def _token_main(argv):
         return 0
     tok = sys.stdin.readline().strip()
     if not tok:
-        say({"ok": False, "error": "トークンが空です"})
+        say({"ok": False, "error": _t("The token is empty", "トークンが空です")})
         return 2
     real_out, real_err = sys.stdout, sys.stderr
     logging.disable(logging.CRITICAL)
@@ -71,13 +85,13 @@ def _token_main(argv):
         name = type(e).__name__
         code = getattr(getattr(e, "response", None), "status_code", None)
         if code in (401, 403) or name in ("HfHubHTTPError", "HTTPError") and code is None:
-            err = "トークンが正しくありません（Hugging Face で読み取り用のトークンを作り直してください）"
+            err = _t("The token is not valid (make a new read token on Hugging Face)", "トークンが正しくありません（Hugging Face で読み取り用のトークンを作り直してください）")
         elif isinstance(e, ValueError):
-            err = "個人のアカウントのトークンを使ってください"
+            err = _t("Use a token of your own account", "個人のアカウントのトークンを使ってください")
         elif name in ("ConnectError", "ConnectTimeout", "ReadTimeout", "ConnectionError", "OfflineModeIsEnabled"):
-            err = "Hugging Face につながりませんでした（ネットワークを確かめてください）"
+            err = _t("Could not connect to Hugging Face (check your network)", "Hugging Face につながりませんでした（ネットワークを確かめてください）")
         else:
-            err = f"トークンを保存できませんでした（{name}）"
+            err = _t(f"The token could not be saved ({name})", f"トークンを保存できませんでした（{name}）")
     finally:
         sys.stdout, sys.stderr = real_out, real_err
         logging.disable(logging.NOTSET)
@@ -247,16 +261,17 @@ def explain(e):
     auth = name in ("RepositoryNotFoundError", "GatedRepoError") or " 401 " in f" {text} " or "401 Client Error" in text         or " 403 " in f" {text} " or "403 Client Error" in text   # 11/17 W1: 403 も（トークンが足りない・権限が無い）
     if A.hf_home and auth:   # 11/15 係 C
         S["error_kind"] = "auth"   # 11/17 W1: 画面にトークンの欄は無い．端末で入れる（model_dl.py token set --hf-home <SYNC_HOME>/hf）．画面は自分の言葉で言う
-        return "非公開の置き場です。トークンを端末で入れてください。"
+        return _t("This is a private repository. Enter a token in the terminal.", "非公開の置き場です。トークンを端末で入れてください。")
     if auth:
-        return "Hugging Face の置き場を開けませんでした（非公開の置き場です。この PC で hf auth login をしてから再開してください）"
+        return _t("Could not open the Hugging Face repository (it is private. Run hf auth login on this PC, then resume)",
+                  "Hugging Face の置き場を開けませんでした（非公開の置き場です。この PC で hf auth login をしてから再開してください）")
     if name == "RevisionNotFoundError":
-        return "置き場に一覧の版（revision）がありません．一覧（models.json）を新しくしてください"
+        return _t("The list's revision is not in the repository. Update the list (models.json)", "置き場に一覧の版（revision）がありません．一覧（models.json）を新しくしてください")
     if name == "EntryNotFoundError":
-        return f"置き場にファイルがありません: {text}"
+        return _t(f"File not in the repository: {text}", f"置き場にファイルがありません: {text}")
     # 11/15: huggingface_hub 1.12 はつながらないとき，やり直しの中で「client has been closed」の RuntimeError を出す
     if name in ("ConnectError", "ConnectTimeout", "ReadTimeout", "LocalEntryNotFoundError", "OfflineModeIsEnabled")             or "client has been closed" in text:
-        return "Hugging Face につながりませんでした（ネットワークを確かめて再開してください）"
+        return _t("Could not connect to Hugging Face (check your network and resume)", "Hugging Face につながりませんでした（ネットワークを確かめて再開してください）")
     return f"{name}: {text}"
 
 

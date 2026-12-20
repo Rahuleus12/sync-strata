@@ -1120,7 +1120,22 @@ async function startDownload(id, verifyOnly) {
   if (HF_APP_HOME) args.push("--hf-home", HF_APP_HOME);   // 11/15 係 C
   const out = fs.openSync(path.join(MODELS_STATE, `dl-${id}.out`), "w");
   // The Hugging Face key is never handled here: huggingface_hub in that process reads the PC's own login.
-  const child = spawn(py, args, { stdio: ["ignore", out, out], windowsHide: true, env: { ...process.env, PYTHONIOENCODING: "utf-8" } });
+  // 12/20: the downloader must be online.  HF_HUB_OFFLINE=1 (a bundle's launch.sh keeps the ENGINE off Hugging Face with it) is in
+  // this environment, and huggingface_hub then refuses every download (OfflineModeIsEnabled), shown as "could not connect"
+  const dlEnv = { ...process.env, PYTHONIOENCODING: "utf-8" };
+  delete dlEnv.HF_HUB_OFFLINE;
+  // 12/20: stdio takes the .out descriptor itself (out), not its name.  A spawn that throws (bad arguments) is written as a failed
+  // download with the reason: before, queueTick's catch swallowed it and the item sat at "starting" ("Getting ready…"), was taken
+  // for cut off after 20 s and started again, without end.
+  let child;
+  try { child = spawn(py, args, { stdio: ["ignore", out, out], windowsHide: true, env: dlEnv }); }
+  catch (e) {
+    fs.closeSync(out);
+    const why = `ダウンロードの道具を起こせませんでした（${e?.message || e}）`;
+    console.error(`[relay] download of ${id} could not start: ${e?.message || e}`);
+    fs.writeFileSync(status, JSON.stringify({ id, local_dir: m.local_dir, state: "failed", error: why, updated_at: Date.now() / 1000 }));
+    return { ok: false, error: why };
+  }
   fs.closeSync(out);
   const d = { child, stopFile, stopAsked: false, verifyOnly: !!verifyOnly };
   downloads.set(id, d);
@@ -1241,6 +1256,9 @@ async function queueTick() {
       if (r.ok) break;
       queueWrite(q.slice(1));
     }
+  } catch (e) {   // 12/20: the callers drop the rejection; a start that throws is said in the relay's log, or it is never seen
+    console.error(`[relay] download queue: ${e?.message || e}`);
+    throw e;
   } finally { ticking = false; }
 }
 
