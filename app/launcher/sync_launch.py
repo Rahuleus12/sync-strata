@@ -163,8 +163,8 @@ def load_packs():
     kernel: bih3＝表引きなし（速い），lut＝表引き（作者の PC の layout.dev.json の packs_extra だけ）．pending は入れない"""
     out = []
     for m in H.catalog().get("models", []):
-        if m.get("pending") or not m.get("local_dir") or not m.get("experts_gib"):
-            continue
+        if m.get("pending") or m.get("engine") or not m.get("local_dir") or not m.get("experts_gib"):
+            continue   # 12/20: a model on its own engine (Inkling 2 Mini, NemoChonk) is not a Qwen pack candidate
         out.append({"id": m["id"], "name": m.get("name", m["id"]), "experts_gib": float(m["experts_gib"]), "kernel": "bih3",
                     "dir": m["local_dir"], "repo": (m.get("hf") or {}).get("repo") or None, "min_gain": MIN_GAIN,
                     "fits_ram_gib": float(m.get("fits_ram_gib") or 0),
@@ -2888,6 +2888,186 @@ def inkling_up(m, s, a, gui, key, done):
     return done(0, pick=picked, url=url)
 
 
+# ------------------------------------------------------------------ NemoChonk (Mistral 5 Nano)
+# 12/20: the catalog's models with "engine": "strata" (Mistral 5 NemoChonk-Nano-95B-A7B, upstream Strata's own `.strata` packs) run on
+# the NemoChonk kit (LAYOUT["nemochonk_kit"]: upstream Strata 0.2.35's strata-nemochonk + ncx and its serve with strata_control, built by
+# tools/build_nemochonk_kit.sh, put into an installed app by tools/install_nemochonk_kit.sh).  The pack is one .strata file; the DMTP5
+# drafter and the Vision shard are optional shared parts (the shared list), the tokenizer (tekken.json, tokenizer.json,
+# chat_template.jinja, generation_config.json under tokenizer/) a required one.  None of the Qwen pack settings (RAM budget, tail skip,
+# VRAM seats) apply: the engine places the experts itself (card, RAM, drive).  The engine's arguments are upstream's own plan (the kit's
+# strata_control.nemochonk_fit.launch_plan: the flags upstream's launcher gives the engine for this PC's card and RAM), the way
+# upstream's adopt.py writes the config; the serve writes tokenizer-serve/ beside tokenizer/ at its start.
+# 12/20: two programs in the kit.  A .strata pack runs on ncx (upstream's nc-cuda pack runtime, `ncx serve --model PACK`: --ctx,
+# --dmtp5, --vision, --vision-mode, --ram-gib; nemochonk_fit.PACK_ENGINE_FLAGS); `strata-nemochonk` itself is the GGUF / safetensors
+# engine of PR #10138 (--mtp-dir, --mmproj) and refuses the pack flags ("Unknown argument: --dmtp5", the start failed).  The serve
+# knows a NemoChonk engine by the program's name (serve/nemochonk_kind.is_nemochonk_exe: it starts with strata-nemochonk), so the kit
+# also has the pack runtime under that name: bin/strata-nemochonk-ncx (a link to ncx).
+NEMOCHONK_CTX = 131_072          # upstream's DEFAULT_CONTEXT (the plan lowers what does not fit)
+NEMOCHONK_ENGINE = "strata"      # the catalog's "engine" word of these rows
+
+
+def nemochonk_model(want):
+    """The catalog entry of a NemoChonk model: by id, or (want None/auto) the first one on this PC when no Qwen pack is"""
+    ms = [m for m in H.catalog().get("models", []) if m.get("engine") == NEMOCHONK_ENGINE]
+    if want not in (None, "auto"):
+        return next((m for m in ms if m["id"] == want), None)
+    if any(os.path.exists(os.path.join(p["dir"], "experts.v2.bin")) for p in PACKS):
+        return None
+    return next((m for m in ms if H.complete(m)), None)
+
+
+def nemochonk_context(cli):
+    """The context: --context, else the setting when it is a number, else 131072 (the plan lowers it to what fits)"""
+    for v in (cli, H.settings_raw().get("context")):
+        if v not in (None, "", "auto"):
+            try:
+                return int(str(v).lower().replace("k", "")) * (1024 if str(v).lower().endswith("k") else 1)
+            except ValueError:
+                pass
+    return NEMOCHONK_CTX
+
+
+def nemochonk_engine():
+    """Where NemoChonk runs: {"exe", "pack_exe", "ncx", "server_py", "root", "libs"}, or None when this app has no NemoChonk kit.
+    exe: the GGUF / safetensors engine (strata-nemochonk); pack_exe: the .strata pack runtime under the name the serve knows it by
+    (strata-nemochonk-ncx, a link to ncx; the bare ncx in a kit from before)"""
+    kit = LAY.get("nemochonk_kit")
+    if not kit:
+        return None
+    libs = [os.path.join(kit, "bin")] + [d for d in (os.path.dirname(ENGINE) if ENGINE else None, "/opt/cuda/lib64",
+                                                     "/usr/local/cuda/lib64") if d and os.path.isdir(d)]
+    exe = os.path.join(kit, "bin", "strata-nemochonk" + H.X)
+    ncx = os.path.join(kit, "bin", "ncx" + H.X)
+    named = os.path.join(kit, "bin", "strata-nemochonk-ncx" + H.X)
+    return {"exe": exe, "ncx": ncx, "pack_exe": named if os.path.exists(named) else ncx,
+            "server_py": os.path.join(kit, "serve", "serve", "server.py"), "root": os.path.join(kit, "serve"), "libs": libs}
+
+
+def nemochonk_config(m, eng, context, extra_env, reserve_mib=None):
+    """The serve config of a NemoChonk model (run/cfg/nemochonk-<id>.json) and its engine log.  eng: nemochonk_engine().
+    reserve_mib: the setting vram_reserve_mib (the person's number), None for auto"""
+    import sys
+    for p in (eng["root"], os.path.join(eng["root"], "tools")):
+        if p not in sys.path:
+            sys.path.insert(0, p)
+    from strata_control import nemochonk_family as NF, nemochonk_fit
+    pack = os.path.join(m["local_dir"], m["files"][0]["path"])
+    sh = H.shared_paths(list(m.get("needs") or []))
+    tok, dmtp5, vision = sh.get("tokenizer"), sh.get("--mtp"), sh.get("vision.mmproj")
+    _SE = __import__("sync_env")
+    ev = _SE.check()
+    gpu = ev.get("gpu") or {}
+    facts = ev.get("facts") or {}
+    gpus = []
+    if gpu.get("index") is not None:
+        vram = gpu.get("vram_gib")
+        if vram is None:
+            vram = next((g.get("vram_gib") for g in facts.get("gpus") or [] if g.get("index") == gpu["index"]), None)
+        gpus = [{"index": int(gpu["index"]), "vram_gb": float(vram or 0)}]
+    ram_gib = float(facts.get("ram_installed_gib") or facts.get("ram_gib") or 0) or None
+    # 12/20: the card is not ours alone.  ncx plans against the card's WHOLE memory less its own 0.375 GiB (ncx_main.cu: plan(tb0, cap)),
+    # and on a card that drives the desktop (RTX 5060 Ti 16 GiB: the session held ~1.6 GiB) the plan reached READY and died on its
+    # next 6 MiB ("cudaMalloc 6.00 MiB failed: out of memory").  The serve turns the config's vram_reserve_mib into ncx's --vram-gib
+    # (card less the reserve; serve/nemochonk_kind.memory_args): the person's setting, else the rule every other start uses here
+    # (wintune.reserve_for: a display on this card and 10 GiB or more 768 MiB, else 512).  The expert pool is what gives.
+    g0 = next((g for g in facts.get("gpus") or [] if g.get("index") == gpu.get("index")), {}) or (facts.get("gpus") or [{}])[0]
+    display_word = str(g0.get("display_active") or gpu.get("display_active") or "").lower()
+    display = True if not display_word else display_word.startswith("enabled")      # unknown: the card drives the screen (the safe side)
+    card_gib = gpu.get("vram_gib") or g0.get("vram_gib")
+    if not card_gib and g0.get("vram_total_mib"):
+        card_gib = float(g0["vram_total_mib"]) / 1024
+    reserve = int(reserve_mib) if reserve_mib not in (None, "auto", "") else wintune.reserve_for(float(card_gib or 0), display)
+    pl = nemochonk_fit.launch_plan(NF.build_of_file(pack) or "Compact", gpus, ram_gib or 16.0, backend="cuda", ctx=int(context), kv=NF.DEFAULT_KV,
+                                   vision=vision is not None, dmtp5="on" if dmtp5 else "off", dmtp5_path=dmtp5, vision_path=vision,
+                                   ram_available_gib=ram_gib)
+    args = ["--model", pack, *pl["args"]]
+    # a .strata pack runs on the pack runtime (ncx, under the serve's name for it); the GGUF engine only for a folder of safetensors
+    exe = (eng.get("pack_exe") or eng["ncx"]) if pack.lower().endswith(".strata") else eng["exe"]
+    env = {}
+    for kv in extra_env:
+        k, _, v = kv.partition("=")
+        env[k] = v
+    os.makedirs(f"{ROOT}/cfg", exist_ok=True)
+    log = os.path.normpath(f"{ROOT}/strata-nemo.log")
+    c = {"exe": exe, "args": args, "cwd": eng["root"], "tokenizer": tok and os.path.join(os.path.dirname(tok), NF.SERVE_TOKENIZER_DIR),
+         "model_name": m.get("model_name") or m["id"], "arch": NF.ARCH, "log": log, "port": PORT, "lib_dirs": eng["libs"],
+         "env": env, "drafting": "off", "family": NF.FAMILY,
+         "note": "起動の道具（launcher/sync_launch.py）が作った設定（NemoChonk．upstream Strata の strata-nemochonk）"}
+    if dmtp5 and pl.get("dmtp5"):
+        c[NF.DMTP5_CONFIG_KEY] = dmtp5
+    if vision is not None:
+        c[NF.VISION_CONFIG_KEY] = vision
+        c[NF.VISION_DEVICE_KEY] = pl.get("vision_device") or "cpu"
+        c[NF.VISION_RAM_KEY] = pl.get("vision_ram_gib", 0.0)
+    if gpu.get("vendor") == "nvidia" and gpu.get("index") is not None:
+        c["gpu"] = int(gpu["index"])
+    if reserve > 0:
+        c["vram_reserve_mib"] = reserve   # VRAM left to the desktop and other programs (the serve: --vram-gib); 0 = the whole card
+    cfg = os.path.normpath(f"{ROOT}/cfg/nemochonk-{m['id']}.json")
+    json.dump(c, open(cfg, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+    return cfg, log
+
+
+def nemochonk_up(m, s, a, gui, key, done):
+    """sync up for a NemoChonk model: the files, the kit, the config, dsh"""
+    eng = nemochonk_engine()
+    if not H.complete(m):
+        say(f"{m['name']} は手元にありません（会話の画面でダウンロードしてください）．")
+        return done(4, error=f"{m['name']} がありません", first_run=True)
+    lack = H.missing_needs(m.get("needs"))
+    if lack:
+        names = [x.get("name") or x["id"] for x in H.catalog().get("shared", []) if x.get("id") in lack]
+        say("  ！共通の部品が足りません: " + "、".join(names))
+        return done(4, error="共通の部品が足りません", missing_shared=lack)
+    if not eng:
+        say("このアプリには NemoChonk のエンジンキットがありません（tools/install_nemochonk_kit.sh で入れてください）．")
+        return done(7, error="NemoChonk のエンジンキットがありません")
+    ev = __import__("sync_env").check()
+    if ev["gpu"].get("vendor") != "nvidia":
+        say("NemoChonk は NVIDIA の GPU（CUDA）だけで動きます．")
+        return done(8, error="unsupported", env={"gpu": ev["gpu"]})
+    ctx = nemochonk_context(a.context)
+    pick = {"id": m["id"], "name": m["name"], "R": None, "budget": None, "reserve": None, "engine": NEMOCHONK_ENGINE}
+    cfg, log = nemochonk_config(m, eng, ctx, a.env, s.get("vram_reserve_mib"))
+    _r = json.load(open(cfg, encoding="utf-8")).get("vram_reserve_mib")
+    say(f"  ・{m['name']}，文脈 {ctx // 1024}K（入りきらなければエンジンが縮めます），専門家はカードと RAM とドライブに分けて置きます"
+        + (f"，ほかのアプリのために VRAM {_r} MiB 空けます" if _r else ""))
+    rec = {"at": time.strftime("%Y-%m-%d %H:%M:%S"), "pick": pick, "config": cfg, "settings": s}
+    json.dump(rec, open(f"{ROOT}/last.json", "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+    picked = {"model": m["id"], "engine": NEMOCHONK_ENGINE, "context": ctx}
+    if a.dry:
+        say(f"（--dry: 起動しません．設定は {cfg}）")
+        return done(0, dry=True, pick=picked, config=cfg)
+    save_choice({"id": m["id"], "R": None}, s["relay_port"])
+    if gui:
+        write_head_name(m["name"])
+        if not H.start_dsh(s, say):
+            return done(6, error=H.DSH_ERROR or "dsh か会話の画面の中継が起きませんでした", pick=picked)
+    say(f"3/5 {m['name']} を読み込んでいます（1〜3 分）...")
+    H._sync_ctx.note_start(cfg, log)
+    t0 = time.time()
+    sv = start_engine(cfg, s, key, server_py=eng["server_py"])
+    while time.time() - t0 < 900 and not health():
+        if sv.poll() is not None:
+            break
+        time.sleep(1)
+    if not health():
+        say("  起動できませんでした．記録: " + log)
+        return done(5, error="エンジンが起きませんでした", log=log, pick=picked)
+    say(f"  読み込み {time.time() - t0:.0f} 秒")
+    for line in api_info(s["api_host"], PORT, bool(key)):
+        say(line)
+    if not gui:
+        say("5/5 API だけ起こしました．止めるのは: sync down --engine")
+        return done(0, pick=picked)
+    url = f"http://127.0.0.1:{s['relay_port']}/m/"
+    if a.open:
+        say("5/5 " + open_gui(url=H.gui_url(s)))
+    else:
+        say(f"5/5 起きました．会話の画面: {url}")
+    return done(0, pick=picked, url=url)
+
+
 def main(argv=None):
     """sync up の本体（11/15 app1115 で INTERFACE.md の 3 に合わせた）．
     窓は --open のときだけ開く（窓を開くのはアプリの枠の仕事）．設定は settings.json → 引数の順で上書き，auto は PC を調べて決める"""
@@ -3019,6 +3199,9 @@ def main(argv=None):
     ink = inkling_model(want)          # Inkling 2 Mini: its own kit and config (none of the Qwen pack steps below)
     if ink:
         return inkling_up(ink, s, a, gui, key, done)
+    nemo = nemochonk_model(want)       # 12/20: NemoChonk (Mistral 5 Nano): its own kit and config too
+    if nemo:
+        return nemochonk_up(nemo, s, a, gui, key, done)
     # 11/15 app1115: はじめて（モデルか共通の部品が無い）: GUI なら dsh と会話の画面だけ起こす（画面がダウンロードの案内を出す）
     ms = H.models_state()
     if not ms["ready"]:      # 12/04 エンジン 3（Melc）: 起動できるモデルが無い（前は「pack が無いか，任意でない部品が 1 つでも無い」）

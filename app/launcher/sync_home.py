@@ -80,7 +80,10 @@ def _layout():
                 "slot_save_path": None, "stop_ps1": None, "dsh_root": j("dsh"), "node": j("node", "dsh-node" + X),
                 "dsh_profile": j("pack", "dsh-profile"), "relay_js": j("chat", "server.mjs"), "proxy_js": j("chat", "session-proxy.mjs"),
                 "catalog": None, "catalog_dist": j("chat", "models", "models.dist.json"), "daily_choice": None, "packs_extra": [],
-                "vision_exe": vis if os.path.isfile(vis) else None, "inkling_kit": _inkling_kit(j("engine-inkling2")) or _inkling_kit(_CHECKOUT_KIT)}
+                "vision_exe": vis if os.path.isfile(vis) else None, "inkling_kit": _inkling_kit(j("engine-inkling2")) or _inkling_kit(_CHECKOUT_KIT),
+                # 12/20: NemoChonk's engine kit (upstream Strata's strata-nemochonk + its serve): <app>/engine-nemochonk (tools/install_nemochonk_kit.sh),
+                # else the one tools/build_nemochonk_kit.sh made in this checkout
+                "nemochonk_kit": _nemochonk_kit(j("engine-nemochonk")) or _nemochonk_kit(_CHECKOUT_NEMO_KIT)}
     try:
         d = json.load(open(os.path.join(HERE, "layout.dev.json"), encoding="utf-8"))
     except (OSError, ValueError):
@@ -93,18 +96,29 @@ def _layout():
     out["engine_lib_dirs"] = [os.path.normpath(x) for x in d.get("engine_lib_dirs") or []] or None
     # Inkling 2 Mini's engine kit: layout.dev.json's inkling_kit, else the one tools/build_inkling_kit.sh made in this checkout
     out["inkling_kit"] = _inkling_kit(d.get("inkling_kit") or _CHECKOUT_KIT)
+    out["nemochonk_kit"] = _nemochonk_kit(d.get("nemochonk_kit") or _CHECKOUT_NEMO_KIT)   # 12/20: as inkling_kit, for NemoChonk
     out["shape_engines"] = d.get("shape_engines") or {}   # 12/04: {shape: {"engine_exe", "engine_lib_dirs", "vision_exe"}} (shape_engine below)
     return out
 
 
 # a source checkout: the kit tools/build_inkling_kit.sh makes (an installed app has no build/ beside it)
 _CHECKOUT_KIT = os.path.join(os.path.dirname(APP), "build", "kit-linux-inkling2")
+_CHECKOUT_NEMO_KIT = os.path.join(os.path.dirname(APP), "build", "kit-linux-nemochonk")   # 12/20: tools/build_nemochonk_kit.sh
 
 
 def _inkling_kit(d):
     """Inkling 2 Mini's engine kit (bin/strata and its own serve/), when it is there: its folder, else None"""
     d = os.path.normpath(d) if d else None
     ok = d and os.path.isfile(os.path.join(d, "bin", "strata" + X)) and os.path.isfile(os.path.join(d, "serve", "serve", "server.py"))
+    return d if ok else None
+
+
+def _nemochonk_kit(d):
+    """NemoChonk's engine kit (bin/strata-nemochonk + bin/ncx and its own serve/ with strata_control), when it is there: its
+    folder, else None.  12/20"""
+    d = os.path.normpath(d) if d else None
+    ok = d and os.path.isfile(os.path.join(d, "bin", "strata-nemochonk" + X)) and os.path.isfile(os.path.join(d, "bin", "ncx" + X)) \
+        and os.path.isfile(os.path.join(d, "serve", "serve", "server.py")) and os.path.isdir(os.path.join(d, "serve", "strata_control"))
     return d if ok else None
 
 
