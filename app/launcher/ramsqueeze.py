@@ -44,15 +44,41 @@ def mem_gib():
 
 
 # ------------------------------------------------------------------ Windows
+# 12/02 案 B（修正対象 3．管理 21:57．本人の試用で見つけた: 日本語の Windows で，21:18 からの起動のすべてで段 1 も段 2 も黙って飛んでいた）:
+# Windows PowerShell 5.1 は，出力を管へ書くときコンソールのコードページ（日本語の Windows は CP932）で書く．プロセスのコマンド行に
+# 2 バイト目が 0x5C（「\」）の字（表・能・構・ソ・予・申 など）があると，UTF-8 で読んだ JSON に生の「\」が残り，json.loads が
+# 「Invalid \escape」で落ちていた．出力を UTF-8（BOM なし）にしてから ConvertTo-Json する（wintune.run_ps と同じ考え）．
+# 念のため，それでも JSON にならない時は，コンソールのコードページ（GetOEMCP）でも読み直す
+PS_UTF8 = "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);$OutputEncoding=[Console]::OutputEncoding;"
+
+
+def _ps_json(script, timeout=30):
+    """PowerShell の 1 行（ConvertTo-Json で終わる）を流して，その JSON を返す（出力が空なら None）．読めなければ ValueError"""
+    raw = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", PS_UTF8 + script], capture_output=True, timeout=timeout,
+                         creationflags=0x08000000).stdout
+    text = raw.decode("utf-8", "replace").strip()
+    if not text:
+        return None
+    try:
+        return json.loads(text)
+    except ValueError as e:
+        first = e
+    try:
+        cp = "cp%d" % ctypes.windll.kernel32.GetOEMCP()
+        return json.loads(raw.decode(cp, "replace").strip())
+    except (ValueError, LookupError, AttributeError, OSError):
+        raise ValueError(f"PowerShell の JSON が読めません（{first}）") from None
+
+
 def _procs_ps():
     """段 1 の対象の一覧（PowerShell 1 回．名前・場所・引数・session）"""
     ps = ("$ErrorActionPreference='SilentlyContinue';"
           "$me=(Get-Process -Id $PID).SessionId;"
           "Get-CimInstance Win32_Process | Where-Object { $_.SessionId -eq $me } | "
           "ForEach-Object { @{ pid=$_.ProcessId; ppid=$_.ParentProcessId; name=$_.Name; exe=$_.ExecutablePath; cmd=$_.CommandLine; ws=$_.WorkingSetSize } } | ConvertTo-Json -Compress")
-    out = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps], capture_output=True, timeout=30,
-                         creationflags=0x08000000).stdout.decode("utf-8", "replace").strip()
-    d = json.loads(out) if out else []
+    d = _ps_json(ps)
+    if d is None:
+        return []
     return d if isinstance(d, list) else [d]
 
 
@@ -188,15 +214,43 @@ def run(mode="auto", target_others_gib=3.0, time_limit=30.0, say=None):
         b, a = (float(x) for x in fake.split(":"))
         r.update(ran=True, before_gib=b, after_gib=a, detail="試し用の値（SYNC_FAKE_SQUEEZE）")
     elif IS_WIN:
+        # 12/02 案 B（修正対象 3）: 段 1 と段 2 を別々に試す（前は 1 つの try で，段 1 の一覧が落ちると段 2 も飛び，why が空のまま黙っていた）．
+        # 落ちた段は detail に理由を残す．両方とも落ちたら why にも 1 行出す（追い出しは補助．失敗しても起動は続ける）
         try:
             _, b = mem_gib()
-            n, _ws = trim_working_sets(say=say)
-            lk, stopped = lock_squeeze(target_others_gib, time_limit, say=say)
-            _, a = mem_gib()
-            r.update(ran=True, before_gib=round(b, 2), after_gib=round(a, 2), detail=f"段 1: {n} 個の作業中の量を下げた．段 2: {lk:.1f} GiB をロックして押し出した（{stopped}）")
-        except Exception as e:      # 追い出しは補助．失敗しても起動は続ける
-            r["detail"] = f"追い出しに失敗しました（{type(e).__name__}: {e}）．そのまま続けます"
+        except Exception as e:
+            r["detail"] = f"追い出しに失敗しました（空き RAM が読めない．{type(e).__name__}: {e}）．そのまま続けます"
+            r["why"] = "ほかのアプリの RAM を追い出せませんでした（空き RAM が読めません）．そのまま続けます"
             return r
+        n = lk = stopped = None
+        fails = []
+        try:
+            n, _ws = trim_working_sets(say=say)
+        except Exception as e:
+            fails.append(f"段 1 は失敗（{type(e).__name__}: {str(e)[:200]}）")
+        # 0.2.1 #4（12/13 作者の決め：案 3＝段 2 をやめて段 1 だけにする，管理 20:13．todo-0.2.1.md の 1.4）: 段 2（VirtualLock で RAM を押さえて
+        # ほかを 3 GiB まで押し出す）は流さない．12/11 06:21 のバグチェック 0xD1（rdbss.sys：追い出しうるコードが IRQL 2 で RAM に無かった）は
+        # 2 巡目の段 2 の後で，段 2 がシステムの追い出しうる区画まで押し出して Windows の潜在の誤りを表に出したと見ている（推測．エンジン 2 の
+        # ダンプの読み）．段 1（各アプリの作業の量を OS に返させる）はシステムの区画を押し出さない．SYNC_RAM_SQUEEZE_STAGE2=1 の時だけ前と同じく
+        # 段 2 も流す（入れる前の測りの「今の追い出し」の腕と，もしもの戻し道）
+        if os.environ.get("SYNC_RAM_SQUEEZE_STAGE2", "").strip() == "1":
+            try:
+                lk, stopped = lock_squeeze(target_others_gib, time_limit, say=say)
+            except Exception as e:
+                fails.append(f"段 2 は失敗（{type(e).__name__}: {str(e)[:200]}）")
+        try:
+            _, a = mem_gib()
+        except Exception:
+            a = b
+        done_ = ([f"段 1: {n} 個の作業中の量を下げた"] if n is not None else []) + \
+                ([f"段 2: {lk:.1f} GiB をロックして押し出した（{stopped}）"] if lk is not None else [])
+        r["detail"] = "．".join(done_ + fails)
+        r["failed"] = fails
+        if n is None and lk is None:
+            r.update(before_gib=round(b, 2), after_gib=round(a, 2), seconds=round(time.time() - t0, 1))
+            r["why"] = "ほかのアプリの RAM を追い出せませんでした（" + "．".join(fails) + "）．そのまま続けます"
+            return r
+        r.update(ran=True, before_gib=round(b, 2), after_gib=round(a, 2))
     else:
         try:
             _, b = mem_gib()
@@ -218,6 +272,8 @@ def run(mode="auto", target_others_gib=3.0, time_limit=30.0, say=None):
         r["why"] = f"ほかのアプリから {r['freed_gib']:.1f} GiB を追い出しました（アプリは閉じていません．空き RAM {r['before_gib']:.1f} → {r['after_gib']:.1f} GiB）"
     else:
         r["why"] = f"追い出せる分はほとんどありませんでした（空き RAM {r['before_gib']:.1f} → {r['after_gib']:.1f} GiB）"
+    if r.get("failed"):        # 12/02 案 B: 片方の段だけ落ちた時も，黙らずに 1 言添える（理由は detail）
+        r["why"] += "．" + "・".join(f.split("（")[0] for f in r["failed"])
     return r
 
 

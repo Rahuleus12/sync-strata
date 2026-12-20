@@ -281,5 +281,6 @@ function AuthView(kind) {
     Store.start();
     Store.pollStrata();
     checkVersion();
+    if (typeof Setup !== "undefined" && Setup.syncLang) setTimeout(() => Setup.syncLang(), 1500);   // 11/20 0.1.3: 窓の部品の言語
   });
 })();

@@ -37,7 +37,7 @@
 | `why_repair` | reinstalling, %s file(s) were broken | 壊れていた %s ファイルを入れ直す |
 | `why_broken_upgrade` | %s was broken, installing %s | 壊れていた %s を %s に |
 | `why_newer_installed` | the installed %s is newer | 入っている %s の方が新しい |
-| `why_rolled_back` | %s was rolled back, so it is not installed (use --force) | %s は戻した版なので入れない（--force で入れる） |
+| `why_rolled_back` | %s -> %s (a part you had rolled back) | %s → %s（前の版に戻していた部品を入れ直す） |
 | `why_upgrade` | %s -> %s | %s → %s |
 | `why_rebuild` | rebuild of the same version %s | 同じ版 %s の作り直し |
 | `why_same` | up to date | そろっている |
@@ -177,7 +177,7 @@
 |---|---|---|
 | `rb_nothing` | Nothing to roll back (the last update replaced nothing). | 戻せる物がありません（直前の update で入れ替えた部品がありません）。 |
 | `rb_fail` | %s: the previous version is missing or broken (%s) | %s: 前の版が残っていないか、壊れています（%s） |
-| `rb_done` | %s %s -> %s (%s s). The next update will not install %s again; use update --force for that. | %s %s → %s（%s 秒）。%s は次の update でも入れません。入れるときは update --force。 |
+| `rb_done` | %s %s -> %s (%s s). Update notices will not offer %s again; run an update to install it again. | %s %s → %s（%s 秒）。%s は更新の知らせに出しません。入れ直すときは更新を流してください。 |
 
 ## update
 

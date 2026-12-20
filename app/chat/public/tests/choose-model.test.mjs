@@ -44,7 +44,7 @@ function picker() {
   const emit = () => [...listeners].forEach((f) => f('strata'));
   let sheet;
   const ctx = vm.createContext({
-    h, URLSearchParams, ICONS: {}, I18n: { num: String },
+    h, URLSearchParams, ICONS: {}, I18n: { num: String }, performance: { now: () => Date.now() }, requestAnimationFrame: () => 0,
     tr: (s, args = []) => s.replace(/\{(\d+)\}/g, (_, i) => args[i]),
     Store: { S, modelInfo: (sel) => S.catalog?.groups[0].models.find((m) => m.id === sel.model),
       on: (f) => { listeners.add(f); return () => listeners.delete(f); }, refreshStrata: async () => emit() },

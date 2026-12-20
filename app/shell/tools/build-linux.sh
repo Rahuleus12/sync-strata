@@ -19,9 +19,11 @@ RUSTUP_HOME_DIR="${RUSTUP_HOME:-$HOME/.rustup}"
 # 短い道のりを先に（rustc は最後に合った置き換えを使う）
 export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=${HOME}=~${SEP}--remap-path-prefix=${RUSTUP_HOME_DIR}=/rustup${SEP}--remap-path-prefix=${CARGO_HOME_DIR}=/cargo${SEP}--remap-path-prefix=${WORK}/shell=/sync-strata"
 export CARGO_TARGET_DIR="$WORK/target-dist"
-export CARGO_BUILD_JOBS=8   # 札の決まり（build の区分は -j 8 まで）
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"   # 11/27 札の決まり: エンジンが動く間は -j の合計 5 以下（cargo は 2 まで）．呼ぶ側で替えられる
 # AppImage の部品（linuxdeploy）は FUSE が無い所でも動くように展開して使う
 export APPIMAGE_EXTRACT_AND_RUN=1
+# 11/27: 前の組み立ての束（版の違う .deb・.AppImage）が残ると，下の写しの * に入る（0.1.0 の deb が OUT-deb に混ざった）．束だけ消してから組む
+rm -rf "$CARGO_TARGET_DIR/release/bundle"
 npx tauri build --bundles appimage,deb -- --locked
 
 # 部品（app/shell/）の並び: sync-strata（起こす台本．.desktop の target）・Sync-Strata.AppImage・icon.png・THIRD-PARTY-NOTICES.txt

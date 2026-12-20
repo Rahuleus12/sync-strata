@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sync の CLI の入口（11/15 夜の試作．本人「GUI と共に CLI のルートも残す．自分のハーネスをつなぐ人向けに API 形式でも簡単に」）．
+"""Sync の CLI の入口（11/15 夜の試作．作者の決め：GUI と共に CLI の道も残し，自分のハーネスをつなぐ人向けに API の形でも簡単に使えるようにする）．
 
   sync              （引数なし．sync.cmd のダブルクリック）番号で選ぶ: 始める（品質・速度）／API だけ／止める／状態／調べ
   sync up   [--gui|--no-gui|--api-only] [--open] [--json] [--preset speed|quality] [--model auto|<id>] [--ram-max-gib N]
@@ -19,11 +19,18 @@
   sync mem [--json]  いまのメモリの様子（RAM・コミット・VRAM，ほかのアプリの上位，Sync-Strata 自身の分）．画面の「メモリ」の欄の元（11/17 係 W5）
   sync update check [--json] [--local]   落とさずに，新しい版と変わる部品を調べる（画面の「更新」の欄の元．11/18 係 W9）
   sync update apply [--json]             閉じて更新する（切り離した係が，全て閉じる→更新→起こし直す．窓か端末に様子が出る）
+  sync models check|verify|prepare|apply|update|later|rollback [--json]
+                    共通の部品の更新（変わった所だけ落として同じ位置に上書き．11/26）．prepare は落とすだけ（エンジンが動いたままでよい），
+                    apply・update・rollback はエンジンを止めてから．check・verify・apply・later・rollback はネットを使わない
   sync chat [--system 文] [--preset speed|quality]
                     端末でそのまま会話する（API に直接．終わるのは空行か Ctrl-C）
 
+  sync key status|new|set|show|clear
+                    API の鍵（設定の一覧には出さない置き場．LAN に開くときに要る．11/27）
+
 API は OpenAI 互換（/v1/chat/completions・/v1/responses・/v1/models）と Anthropic 互換（/v1/messages）．
-127.0.0.1 以外で待ち受ける（LAN のほかの PC からつなぐ）ときは鍵が要る: 環境変数 STRATA_API_KEY に入れてから sync up --host 0.0.0.0．
+127.0.0.1 以外で待ち受ける（LAN のほかの PC からつなぐ）ときは鍵が要る: sync settings set lan_api on（鍵が無ければ作る），
+または sync key new のあと sync up --host 0.0.0.0（前からの環境変数 STRATA_API_KEY も使える）．
 """
 import json, os, sys, urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -36,6 +43,10 @@ import sync_launch as L  # noqa: E402
 import wintune  # noqa: E402
 import sync_home as H  # noqa: E402
 import sync_i18n  # noqa: E402  11/17 I-10
+try:
+    import cli_settings as CS          # 12/07 画面の設定と CLI の一致．無くても起動は止めない
+except ImportError:
+    CS = None
 
 sync_i18n.set_from_argv(sys.argv)       # --lang en|ja
 if "--lang" in sys.argv:                # 下の各コマンドの引数に残さない
@@ -59,12 +70,18 @@ def _port(argv):
 
 
 def _key():
-    return os.environ.get("STRATA_API_KEY", "")
+    import apikey   # 11/27: 環境変数 STRATA_API_KEY，無ければ置き場（sync key）の鍵
+    return apikey.load() or ""
 
 
 def _get(port, path):
     hdr = {"Authorization": "Bearer " + _key()} if _key() else {}
     return json.loads(urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}{path}", headers=hdr), timeout=5).read())
+
+
+def _sep():
+    """11/27 P5: 訳した部分をつなぐ間（日本語の画面は詰める，英語は空ける）"""
+    return " " if sync_i18n.use_en() else ""
 
 
 def cmd_status(argv):
@@ -73,14 +90,33 @@ def cmd_status(argv):
         return 0
     port = _port(argv) if "--port" in argv else H.effective()["api_port"]
     L.PORT = port
+    stop = L.stop_reason.since_last_start(L.ROOT)     # 11/27 P5: 最後の起動の後，エンジンが自分で止まったことがあるか
     if not L.health(port):
         print("止まっています（sync up で起こす）")
+        if stop:
+            print(sync_i18n.t("  前回の停止の理由: ") + sync_i18n.t(stop["say"]))
+            print(f"  （{stop['code']}: {stop['detail']}）")
         return 1
     try:
         h = _get(port, "/health")
     except Exception:
         h = {}
+    if h.get("loaded") is False:
+        # 0.2.1 #3（12/13 エンジン 3）: エンジン（strata）が落ちても，窓口（serve）は /health に答え続ける．前はそれだけで「動いています」と
+        # 出していた（12/13 01:1x の Linux の Melc-L）．serve の /health の loaded（エンジンのプロセスが生きているか）を見る
+        print(f"止まっています: エンジンが落ちました（窓口 http://127.0.0.1:{port} は動いています．次の頼みで起き直さない時は sync down と sync up で起こし直す）")
+        if stop:
+            print(sync_i18n.t("  前回の停止の理由: ") + sync_i18n.t(stop["say"]))
+            print(f"  （{stop['code']}: {stop['detail']}）")
+        return 1
     print(f"動いています: http://127.0.0.1:{port}  モデル {h.get('model', '?')}  画像 {'可' if h.get('images') else '不可'}  鍵 {'あり' if h.get('api_key') else 'なし'}")
+    _lc = long_context_note()     # 0.2.1 #5: 設定は入なのに前の起動で長い文脈を断った時は，その訳
+    if _lc and _lc.get("refused"):
+        print("  " + str(_lc["refused"].get("say") or ""))
+    if stop:    # serve が起こし直した後も，同じ記録に続くので数に入る
+        print(sync_i18n.t(f"  この起動の後、エンジンが {stop['count']} 回停止し、起動し直しました。") + _sep()
+              + sync_i18n.t("最後の理由: ") + sync_i18n.t(stop["say"]))
+        print(f"  （{stop['code']}: {stop['detail']}）")
     log = f"{L.ROOT}/strata-auto.log"
     if os.path.exists(log):
         size = os.path.getsize(log)
@@ -105,20 +141,51 @@ def cmd_api(argv):
 
 def cmd_doctor(argv):
     pack = L.PACKS[0]["dir"] if L.PACKS else None   # 11/15 S2: モデルがまだ無い PC
-    d = wintune.preflight(pack, do_ssd="--ssd" in argv)
+    import sync_env      # 11/26（Gemini のレビュー #15）: 先に GPU を調べ，Radeon ならその名前を preflight に渡す（画面用の NVIDIA の値で見立てない）
+    ev = sync_env.check()
+    d = wintune.preflight(pack, do_ssd="--ssd" in argv, amd_name=ev["gpu"].get("name") if ev["gpu"].get("vendor") == "amd" else None)
+    # 0.2.1 #13（12/13 エンジン 3）: Sync-M の勧めの文は，同じ GPU・同じ文脈の長さと K/V の形で前の起動が実際に取った席で（起動の画面と同じ数）
+    try:
+        _s = H.effective()
+        _lm = L.seats_learned((d.get("gpus") or [{}])[0].get("name"), (_s.get("context"), _s.get("kv_format")))
+        _seen = {p["name"]: _lm[L._seat_pack_key(p["dir"])] for p in L.PACKS if L._seat_pack_key(p["dir"]) in _lm}
+        if _seen.get("Sync-M") is not None and "settings" in d:
+            _old = [x for x in d["advice"] if x.startswith("Sync-M は") or x.startswith("ただし，")]
+            d["advice"] = wintune.sync_m_advice(d, _seen) + [x for x in d["advice"] if x not in _old]
+    except Exception:     # noqa: BLE001  読めなければ見込みの文のまま
+        pass
     if "error" in d:
         print(d["error"])
         return 3
     g = (d.get("gpus") or [{}])[0]
-    print(f"RAM {d['ram']['total_gib']} GiB（空き {d['ram'].get('avail_if_stopped_gib') or d['ram']['avail_gib']} GiB）／GPU {g.get('name')}（VRAM の空き {g.get('vram_free_mib')} MiB，画面 {g.get('display_active')}）")
-    print(f"勧める pack: {d['recommended_pack']}")
-    import sync_env      # 11/15 夜: 対応環境
-    ev = sync_env.check()
+    rec = d['recommended_pack']
+    if ev["gpu"].get("vendor") == "amd":
+        # 11/22 0.1.5 候補（features の p-radeon-doctor．rdna4-9060xt-issue7.md 3 章）: Radeon には nvidia-smi が無く，GPU が None・VRAM 0 と
+        # 出ていた．起動（sync up）と同じ見込みの値（表示アダプターのレジストリの大きさ．空きは総量 − 1.5 GiB）で出し，勧める pack も起動と
+        # 同じ決め方（sync_launch.choose）にする．NVIDIA の PC の出力は前と同じ
+        g = L.radeon_assumed_gpu(ev)
+        # 0.2.1 #16（12/13 エンジン 3）: 名前の無い GPU（調べで見つからない時）は「None」でなく「不明」と出す（2 か所の print）
+        try:
+            pick, _ = L.choose(dict(d, gpus=[g]), H.effective().get("preset") or "quality", "auto")
+            if pick:
+                rec = f"{pick['name']}（起動と同じ決め方．Radeon の VRAM の空きは見込み）"
+        except Exception:
+            pass
+        vt = g["vram_total_mib"] / 1024
+        vtxt = "VRAM %.0f GiB，空きの見込み %.0f MiB" % (vt, g["vram_free_mib"]) if vt else "VRAM 不明"
+        print(f"RAM {d['ram']['total_gib']} GiB（空き {d['ram'].get('avail_if_stopped_gib') or d['ram']['avail_gib']} GiB）／GPU {g.get('name') or '不明'}"
+              f"（{vtxt}．Radeon は空きを読めないので見込み）")
+    else:
+        gtxt = (f"（VRAM の空き {g.get('vram_free_mib')} MiB，画面 {g.get('display_active')}）" if g.get("name") else "")   # 0.2.1 #16: 見つからない GPU に None の欄を出さない
+        print(f"RAM {d['ram']['total_gib']} GiB（空き {d['ram'].get('avail_if_stopped_gib') or d['ram']['avail_gib']} GiB）／GPU {g.get('name') or '不明'}{gtxt}")
+    print(f"勧める pack: {rec}")
     for it in ev["blockers"]:
         print(" × " + sync_env.text(it, sync_i18n.lang()))
     for it in ev["warnings"] + ev["notes"]:
         print(" ・" + sync_env.text(it, sync_i18n.lang()))
     for x in d["advice"]:
+        if ev["gpu"].get("vendor") == "amd" and (x.startswith("Sync-M は") or x.startswith("ただし，")):
+            continue    # 11/26（レビュー #15）: VRAM の席を 0 とみた pack の見立ては出さない（勧める pack は起動と同じ決め方で上に出した）
         print(" ・" + x)
     w = wintune.watch(3)
     for x in w.get("say") or []:
@@ -190,6 +257,14 @@ def _settings():
 
 def cmd_down(argv):
     """down [--engine|--dsh|--all]（既定 --all）．dsh は自分で起こした物だけ止める（この PC の常駐の dsh には触れない）"""
+    # 11/25 0.1.5（不具合の直し．エンジン 2）: 知らない引数は読み捨てずに断り，何も止めない（前は `down --help` が既定の
+    # --all で日常を止めた）．画面・中継・更新が渡すのは --engine・--all だけ
+    bad = [a for a in argv if a not in ("--engine", "--dsh", "--all", "--json")]
+    if bad:
+        print(("sync down: unknown option " if sync_i18n.use_en() else "sync down の知らない引数: ") + " ".join(bad)
+              + (" (nothing was stopped)" if sync_i18n.use_en() else "（何も止めていません）"), file=sys.stderr)
+        _usage()
+        return 2
     what = "engine" if "--engine" in argv else "dsh" if "--dsh" in argv else "all"
     s = _settings()
     out = {"engine": None, "dsh": None}
@@ -206,16 +281,39 @@ def cmd_down(argv):
     return 0 if out["engine"] in (None, "stopped") else 1
 
 
+def long_context_note():
+    """0.2.1 #5（12/13 エンジン 3）: 設定 long_context が入の時の，前の起動の長い文脈の結果（last.json の pick）．
+    {"on": 入ったか, "refused": 断った訳 {code, say, need_gb, have_gb} か None, "at": 起動の時刻, "model": 型の名前}．設定が切・記録が無い時は None"""
+    try:
+        if H.effective().get("long_context") != "on":
+            return None
+        with open(os.path.join(L.ROOT, "last.json"), encoding="utf-8") as f:
+            last = json.load(f)
+    except (OSError, ValueError, TypeError):
+        return None
+    pk = last.get("pick") if isinstance(last, dict) else None
+    if not isinstance(pk, dict):
+        return None
+    rf = pk.get("long_context_refused")
+    return {"on": bool(pk.get("long_context")), "refused": rf if isinstance(rf, dict) else None, "at": last.get("at"), "model": pk.get("name")}
+
+
 def status_dict():
     s = _settings()
     port = s["api_port"]
     up = L.health(port)
     model = None
+    loaded = None      # 0.2.1 #3: serve の /health の loaded（エンジンのプロセスが生きているか．up は窓口が答えるか＝前と同じ意味）
     if up:
         try:
             model = (_get(port, "/v1/models").get("data") or [{}])[0].get("id")
         except Exception:
             model = None
+        try:
+            _l = _get(port, "/health").get("loaded")
+            loaded = _l if isinstance(_l, bool) else None
+        except Exception:
+            loaded = None
     r = None
     try:
         ch = json.load(open(H.path("models-state", "choice.json"), encoding="utf-8"))
@@ -226,14 +324,16 @@ def status_dict():
     ms = H.models_state()
     relay_up = H.listening(s["relay_port"])
     return {
-        "engine": {"up": up, "model": model, "r": r, "port": port, "own": H.alive("engine")},
+        "long_context": long_context_note(),   # 0.2.1 #5
+        "engine": {"up": up, "loaded": loaded, "model": model, "r": r, "port": port, "own": H.alive("engine"),
+                   "last_stop": L.stop_reason.since_last_start(L.ROOT)},   # 11/27 P5: {code, detail, say, count} か None
         "dsh": {"up": H.listening(s["dsh_port"]), "port": s["dsh_port"], "own": H.alive("dsh"),
                 "proxy": {"up": H.listening(s["proxy_port"]), "port": s["proxy_port"], "own": H.alive("proxy")}},
         "relay": {"up": relay_up, "port": s["relay_port"], "url": f"http://127.0.0.1:{s['relay_port']}/m/", "own": H.alive("relay")},
-        "models": {"installed": ms["installed"], "missing_shared": ms["missing_shared"]},
+        "models": {"installed": ms["installed"], "ready": ms["ready"], "missing_shared": ms["missing_shared"]},   # 12/04: ready（Melc）
         "settings": H.settings_raw(),
         "spec": H.spec(),
-        "first_run": not ms["installed"] or bool(ms["missing_shared"]),
+        "first_run": not ms["ready"],   # 12/04 エンジン 3（Melc）: 起動できるモデルが無い（Sync だけの一覧では前と同じ）
         "home": H.home(),
         "env": __import__("sync_env").check(),   # 11/15 夜: 対応環境（blockers があれば up は起こさない）
         "context": H._sync_ctx.info(H),   # 11/15 係 C: 設定・自動の値・動いているエンジンの値・使える長さ（kv_limit）
@@ -243,10 +343,26 @@ def status_dict():
 def cmd_settings(argv):
     if not argv or argv[0] == "get":
         raw = H.settings_raw()
+        defaults = {k: v[2] for k, v in H.SCHEMA.items()}
+        try:                                                           # 12/07: 言語混在防止をエンジンが持つか．読めなければ持たないとみなす
+            feats = CS.engine_features(L.LAY.get("server_py")) if CS else {}
+        except Exception:                                              # noqa: BLE001
+            feats = {}
         if "--json" in argv:
             print_json({"settings": raw, "models_directory": {"path": H._models_dir(), "configurable": H.configurable_catalog()}, "schema": {k: {"help": v[0], "default": v[2]} for k, v in H.SCHEMA.items()},
-                        "models": [{"id": m["id"], "name": m.get("name", m["id"])} for m in H.catalog().get("models", [])], "file": os.path.join(H.home(), "settings.json")})
+                        "features": feats,                             # 12/07: 画面が言語混在防止の 2 項目を出すか（P8）
+                        "long_context_note": long_context_note(),      # 0.2.1 #5: 画面の「長い文脈」の行が断った訳を出す
+                        "switches": CS.switches(raw, defaults) if CS else [],
+                        # 12/04 エンジン 3（Melc．管理の決め 17:27 の B の 3）: pending・shape も（画面が準備中のモデルを選べる物から外す）
+                        "models": [{"id": m["id"], "name": m.get("name", m["id"]), "pending": bool(m.get("pending")), "shape": m.get("shape") or None}
+                                   for m in H.catalog().get("models", [])],
+                        # 12/04（検閲解除の直し 1・2．管理の GO 17:31）: 拒否を減らす の設定と，最後の起動（動いているエンジン）が掛けた方向
+                        "refusal": L.refusal_state(),
+                        "file": os.path.join(H.home(), "settings.json")})
         else:
+            if CS:                                                     # 12/07: 頭に切り替えの一覧（値と変える命令）
+                for line in CS.switch_lines(raw, defaults, feats):
+                    print(line)
             for k, (help_, _, dflt) in H.SCHEMA.items():
                 print(f"  {k:17s} {str(raw[k]):10s} {help_}")
             print(f"（{os.path.join(H.home(), 'settings.json')}．変えるのは sync settings set <名前> <値|auto>．次の起動から効く）")
@@ -323,18 +439,33 @@ EN_USAGE = """sync up [--gui|--no-gui|--api-only] [--open] [--json] [--preset sp
 sync down [--engine|--dsh|--all]    stop        sync status [--json]    running? model, recent speed
 sync settings get|set <name> <value|auto>       sync gui-url    sync api    how to connect other tools    sync doctor    PC check and advice
 sync update check [--json] [--local]     look for a new version (downloads nothing)     sync update apply    close, update, start again
+sync models check|verify|prepare|apply|update|later|rollback [--json]     shared-part updates (only the changed parts; prepare only downloads)
 sync chat [--system TEXT] [--preset speed|quality]     talk in the terminal (empty line or Ctrl-C ends)
+sync key status|new|set|show|clear     the API key (kept out of the settings list; needed to open the API to the LAN)
 Add --lang en|ja to choose the language (default: English on a text-only console, TERM=linux; or set SYNC_LANG).
 The API is OpenAI-compatible (/v1/chat/completions, /v1/responses, /v1/models) and Anthropic-compatible (/v1/messages).
-To listen beyond 127.0.0.1, set STRATA_API_KEY first, then: sync up --host 0.0.0.0."""
+To listen beyond 127.0.0.1 a key is needed: sync settings set lan_api on (a key is made if there is none),
+or sync key new, then sync up --host 0.0.0.0 (STRATA_API_KEY in the environment still works)."""
 
 
 def _usage():
-    print(EN_USAGE if sync_i18n.use_en() else __doc__)
+    # 12/07（draft-cli-settings-1207 P7）: sync up の行の後に，この起動だけの切り替え（cli_settings.HELP_JA・HELP_EN．1 か所の元）
+    if sync_i18n.use_en():
+        t = EN_USAGE
+        if CS:
+            t = t.replace("\nsync down [", "\n" + CS.HELP_EN + "\nsync down [", 1)
+    else:
+        t = __doc__
+        if CS:
+            t = t.replace("\n  sync down [", "\n" + CS.HELP_JA + "\n  sync down [", 1)
+            t = t.replace("次の起動から効く）\n", "次の起動から効く．切り替えは sync settings get の頭）\n", 1)
+    print(t)
 
 
 def run(argv):
-    if argv[0] in ("-h", "--help", "help"):
+    # 11/25 0.1.5（不具合の直し．エンジン 2）: -h・--help は引数のどこにあっても説明だけを出し，何もしない（前は先頭の語
+    # でしか見ず，`down --help` が日常を止め，`update apply --help` が更新を流した）．up は自分の argparse の説明を出す
+    if argv[0] in ("-h", "--help", "help") or (argv[0] != "up" and any(a in ("-h", "--help") for a in argv[1:])):
         _usage()
         return 0
     cmd, rest = argv[0], argv[1:]
@@ -361,9 +492,23 @@ def run(argv):
     if cmd == "mem":      # 11/17 係 W5: メモリの見える化（JSON 1 行．ASCII だけ）
         import sync_mem
         return sync_mem.main(rest)
+    if cmd == "engine-gpu":   # 11/22 0.1.5 候補（features の p-multi-gpu-ui）: 起動が Radeon を選ぶ PC のその GPU（無ければ null）．JSON 1 行．ASCII だけ．
+        g = H.engine_gpu_if_amd()   # 会話の中継の /m/spec・モデルの勧めが，nvidia-smi の画面用の NVIDIA の代わりに使う
+        print(json.dumps({"ok": True, "amd": None if not g else {"name": g.get("name"), "vram_gib": g.get("vram_gib")}}))
+        return 0
     if cmd == "update":   # 11/18 係 W9: 更新を画面から（確かめる・閉じて更新する）
         import sync_update
         return sync_update.main(rest)
+    if cmd == "models":   # 11/26 エンジン 3（0.2.0）: 部品の更新（変わったテンソルだけを落として同じ位置に上書き）．launcher\models_patch.py
+        import models_patch
+        state = os.path.dirname(H.path("models-state", "x"))
+        eff = H.effective()
+        return models_patch.cli(rest, H.catalog(), state, engine_running=lambda: H.strata_health(eff["api_port"]),
+                                say=lambda s: (print_json(json.loads(s)) if s.startswith("{") else print(s)),
+                                busy=lambda: models_patch.proxy_busy(eff.get("proxy_port") or 8081))   # 会話の答えを作っている間は書かない
+    if cmd == "key":      # 11/27 エンジン 3（m1127-use-lanapi）: API の鍵の置き場
+        import apikey
+        return apikey.cli(rest, out=print)
     if cmd == "doctor":
         return cmd_doctor(rest)
     if cmd == "chat":

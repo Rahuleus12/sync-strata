@@ -91,14 +91,22 @@ const Setup = (() => {
         return;
       }
       if (cur.settings && cur.settings.ram_squeeze == null) cur.settings.ram_squeeze = "auto";   // 11/16: not set = the default, on
-      if (cur.settings && cur.settings.refusal_reduction == null) cur.settings.refusal_reduction = "off";   // 11/20 0.1.3: not set = off
+      // 11/20 0.1.3: not set = off.  12/04 エンジン 3（検閲解除の直し 2 の続き）: 起動器の settings_raw は値の無い鍵を "auto" で返すので，
+      // null だけでは当たらず，入・切のどちらも選ばれていない見え方だった（入にしたことの無い家のほとんど）．"auto" も切として見せる
+      if (cur.settings && (cur.settings.refusal_reduction == null || cur.settings.refusal_reduction === "auto")) cur.settings.refusal_reduction = "off";
       // 11/16 本人: the phone connection moved out of here to its own icon on the session list (Remote.openSheet)
-      const models = (cur.models || []).map((m) => (typeof m === "string" ? [m, (modelOf(m) || {}).name || m] : [m.id, m.name || m.id]));
+      // 12/04 エンジン 3（Melc．管理の決め 17:27 の B の 3）: 準備中（pending）のモデルは選べる物に出さない（起動器は選ばず，中継も断る）．
+      // 今の設定がそれなら，その 1 つは残す（設定の値を隠さない）
+      const pendingOf = (m) => (typeof m === "string" ? !!(modelOf(m) || {}).pending : !!(m && m.pending));
+      const idOf = (m) => (typeof m === "string" ? m : m.id);
+      const models = (cur.models || []).filter((m) => !pendingOf(m) || String(cur.settings.model) === idOf(m))
+        .map((m) => (typeof m === "string" ? [m, (modelOf(m) || {}).name || m] : [m.id, m.name || m.id]));
       body.replaceChildren(
         choice(tr("Model"), "model", [["auto", tr("Automatic")], ...models], tr("Automatic: the model that suits this PC")),
         ...[modelDirectory()].filter(Boolean),
         // 11/15 本人: 起動時の tail skip は R4・R7・R10（自動＝この PC に推奨の方）．API を別のソフトから使うときだけ効く
-        choice(tr("Tail skip at start"), "tail_skip", [["auto", tr("Automatic")], ...[4, 7, 10].map((r) => [r, Spec.v && Spec.v.recommended_r === r ? `${rLabel(r)} · ${tr("Recommended for this PC")}` : rLabel(r)])],
+        // 12/08 エンジン 3: 推奨の印は設定のモデルの物（Melc は Melc の勧め．自動＝どれを起こすか未定の時は Sync の勧め）
+        choice(tr("Tail skip at start"), "tail_skip", [["auto", tr("Automatic")], ...[4, 7, 10].map((r) => [r, Spec.v && Spec.rec(String(cur.settings.model) !== "auto" ? modelOf(cur.settings.model) : null) === r ? `${rLabel(r)} · ${tr("Recommended for this PC")}` : rLabel(r)])],
           tr("Applies only when another program uses the API.")),
         number(tr("RAM limit"), "ram_max_gib", "GiB", tr("Automatic: follows the free RAM"), "20"),
         number(tr("VRAM kept free"), "vram_reserve_mib", "MiB", tr("Automatic"), "1024"),
@@ -109,8 +117,93 @@ const Setup = (() => {
         // 11/20 0.1.3 本人の決定: 拒否を減らす（本家 Strata の制御ベクトル．既定は切．次の起動から効く）．文は本人が確認箱で OK
         choice(tr("Fewer refusals (uncensored, experimental)"), "refusal_reduction", [["off", tr("Leave alone")], ["on", tr("Reduce")]],
           tr("With Reduce, the model declines less often. Its safety behavior is weakened too, so you are responsible for what you have it write.")));
+      const rn = refusalNow();   // 12/04 エンジン 3（検閲解除の直し 1・2）
+      if (rn) body.append(rn);
+      // 12/04 エンジン 3（長文脈の型．管理の決め 17:27 の E・17:31 の 5・6）: 形のあるモデル（Melc-L）が一覧にあって準備中でない時だけ，
+      // 「長い文脈（100 万トークン）」と「長い会話の保存」．起動器がその鍵を知らない（前の版）時は出さない．文は下書き（本人の確認待ち）
+      const shapeNames = (cur.models || []).filter((m) => m && typeof m === "object" && m.shape && !m.pending).map((m) => m.name || m.id);
+      if (shapeNames.length && cur.settings && "long_context" in cur.settings) {
+        // not set = the default, off (the launcher's settings_raw gives "auto" for a key not set, older files have none)
+        if (cur.settings.long_context == null || cur.settings.long_context === "auto") cur.settings.long_context = "off";
+        if (cur.settings.long_sessions == null || cur.settings.long_sessions === "auto") cur.settings.long_sessions = "off";
+        // 0.2.1 #5 (12/13 engine 3): the setting is on but the last start did not use long context - say why (the launcher's
+        // long_context_note: code ram / fit / shape and the numbers; before, only one line of the start's log said it)
+        const lcn = cur.long_context_note;
+        const lcr = cur.settings.long_context === "on" && lcn && lcn.refused;
+        const lcNote = !lcr ? [] : [h("div", { class: "set-note small fit-warn" },
+          lcr.code === "ram" ? tr("Long context was not used at the last start. It needs {0} GB of RAM or more (this PC has {1} GB).", [I18n.num(lcr.need_gb), I18n.num(lcr.have_gb)])
+            : lcr.code === "shape" ? tr("Long context was not used at the last start. It works with {0} only.", [shapeNames.join("・")])
+              : tr("Long context was not used at the last start. Not enough RAM and VRAM."))];
+        body.append(
+          choice(tr("Long context (1M tokens, {0} only)", [shapeNames.join("・")]), "long_context", [["off", tr("Leave alone")], ["on", tr("Use")]],
+            tr("With Use, Strata starts more slowly and uses about 8 GiB more RAM.")),
+          ...lcNote,
+          choice(tr("Long conversations (over 262,144 tokens)"), "long_sessions", [["off", tr("Do not keep")], ["one", tr("Keep one")]],
+            tr("A long conversation's cache is about 10 GB.")));
+      }
+      // 12/07 エンジン 3（画面と CLI の一致．本人の GO 11:21）・12/08（draft-guard-cc-1208．単語の守りも既定を入に）: 言語混在防止．
+      // エンジンが持つ時だけ（features は sync settings get --json）．文は下書き
+      const ft = cur.features || {};
+      if (ft.script_guard && cur.settings && "script_guard" in cur.settings) {
+        if (cur.settings.script_guard == null || cur.settings.script_guard === "auto") cur.settings.script_guard = "auto";
+        if (cur.settings.script_guard_words == null || cur.settings.script_guard_words === "auto") cur.settings.script_guard_words = "on";
+        const sgOff = cur.settings.script_guard === "off";
+        body.append(
+          choice(tr("Keep the reply in the request's writing system"), "script_guard", [["auto", tr("Use")], ["off", tr("Leave alone")]],
+            tr("Lowers characters of another script mixed into a reply, such as simplified Chinese in Japanese.")));
+        if (ft.script_guard_words) body.append(
+          choice(tr("Also lower English words mixed in"), "script_guard_words", [["on", tr("Use")], ["off", tr("Leave alone")]],
+            sgOff ? tr("Has no effect while the setting above is off.") : tr("Words you wrote in the request are kept.")));
+      }
       if (typeof CtxSettings !== "undefined") body.append(...CtxSettings.extras());   // 11/15 係 C
       if (typeof UpdateView !== "undefined") body.append(...UpdateView.extras());     // 11/18 係 W9: 更新
+    }
+    // 12/04 エンジン 3（検閲解除の直し 1・2．管理の GO 17:31）: 「拒否を減らす」が動いている Strata に効いているか．起動器の settings の
+    // refusal（最後の起動の設定 cfg\auto.json が掛けた方向の本数．動いているエンジンはこの設定で起きた）と，動いているか（/m/strata）から．
+    // 0.1.3・0.1.4 では，入にしてもアプリを開き直すとエンジンが使い回され，効かないままになりえた（sync up は動いているエンジンを使う）．
+    // 設定と違えばそう書き，同じモデル・同じ R で起動し直すボタンを出す（dsh の「今すぐ切り替える（dsh を再起動）」と同じ形）．
+    // 止まっている時は出さない（上の「次の起動から反映されます」のとおり）．方向の無いモデル（12/04 までは形の違うモデル＝Melc-L）の時も出さない．
+    // 文は下書き（本人の確認待ち）
+    function refusalNow() {
+      const st = Store.S.strata;
+      const rs = cur && cur.refusal;
+      const ls = rs && rs.last_start;
+      const want = String(cur && cur.settings && cur.settings.refusal_reduction) === "on";
+      // 12/07（draft-uncensor-1207 の画面．draft-cli-settings-1207 の M2）: 起動器の notices（共有の設定で方向が切られている・古い exe・
+      // 起動の記録の照らし）を，入の時（この起動だけの入も含む）に 1 件ずつ注意の行で出す．どの戻り値の前にも並べる．文は下書き
+      const ns = (rs && Array.isArray(rs.notices)) ? rs.notices : [];
+      const warn = (want || (ls && ls.on)) && ns.length ? ns.map((n) => h("div", { class: "set-note small fit-warn" }, n.text)) : [];
+      const withWarn = (el) => (warn.length ? h("div", { class: "set-group" }, ...warn, ...(el ? [el] : [])) : el);
+      // 12/04（エンジン 2 のレビュー 18:05 の 3）: 方向のファイルが無い（壊れた入れ先・作者の並び）と，入でも掛けられない．起動し直しても
+      // 変わらないので，起動し直すボタンは出さずにそう書く（止まっていても）
+      // 12/05 エンジン 3（② の下書き）: available は最後の起動のモデルの方向の有無（起動器 refusal_state）．形のあるモデルで方向が無い時は，
+      // 前と同じく何も出さない（下の covered）
+      if (want && rs && rs.available === false && !(ls && ls.shape)) {
+        return withWarn(h("div", { class: "set-note small fit-warn" }, tr("The direction files were not found, so it does not take effect. Update or reinstall Sync-Strata.")));
+      }
+      // 12/05（② の下書き）: covered＝そのモデルに方向がある（Melc-L も Qwen4-35B-A3B の方向があれば出す）．前の版の起動器は covered が無いので shape で
+      if (!st || !st.online || !ls || (ls.covered === undefined ? ls.shape : !ls.covered)) return withWarn(null);
+      // 動いているエンジンの名乗りが最後の起動の物と違えば（ほかの SYNC_HOME・ほかの道で同じ口に起こした），その設定とはみなさない（(c)）
+      if (ls.model && typeof st.model === "string" && st.model && ls.model.toLowerCase() !== st.model.toLowerCase()) return withWarn(null);
+      // 12/07: sync up --refusal-reduction (this start only): say so, and no restart button (it would start with the saved setting).
+      // The notices of draft-uncensor-1207 (warn) are kept in front of it.
+      if (ls.once && ls.once.refusal_reduction !== undefined) {
+        return h("div", { class: "set-group" }, ...warn,
+          h("div", { class: "set-note muted small" }, tr("Running Strata: {0} for this start only (sync up --refusal-reduction)",
+            [ls.on ? tr("Reduce") : tr("Leave alone")])));
+      }
+      if (ls.on === want) {
+        return withWarn(h("div", { class: "set-note muted small" }, ls.on ? tr("Running Strata: Reduce ({0} directions)", [ls.vectors]) : tr("Running Strata: Leave alone")));
+      }
+      const run = Models.list && Models.list.running;
+      const m = run && run.model ? modelOf(run.model) : null;
+      const r = m ? (SHOWN_R.includes(Number(run.r)) ? Number(run.r) : Spec.rec(m) || m.default_r || 7) : null;   // 12/08 (audit 8a): Melc's own
+      return h("div", { class: "set-group" }, ...warn,
+        h("div", { class: "set-note small fit-warn" }, tr("Not yet in the running Strata. It takes effect when Strata starts again.")),
+        m ? h("button", { class: "btn slim", type: "button", onclick: async () => {
+          sheet.close(true);
+          try { await startStrata(m.preset, { model: m.id, r, restart: true, name: `${m.name} ${rLabel(r)}` }); } catch (e) { toast(e.message); }
+        } }, tr("Apply now (restart Strata)")) : null);
     }
     async function save(change) {
       try {
@@ -124,8 +217,10 @@ const Setup = (() => {
       }
       render();
     }
-    openSheet([h("div", { class: "sheet-title" }, directoryOnly ? tr("Model directory") : tr("Strata settings")), directoryOnly ? null : note, body]);
-    (directoryOnly || Spec.v ? Promise.resolve() : Spec.load()).then(() => settingsCall()).then((b) => { cur = b; render(); }, (e) => body.replaceChildren(h("div", { class: "sheet-note fit-warn" }, e.message)));
+    const sheet = openSheet([h("div", { class: "sheet-title" }, directoryOnly ? tr("Model directory") : tr("Strata settings")), directoryOnly ? null : note, body]);   // 11/20 0.1.3 本人: 題は「Strata の設定」
+    // 12/04: the model list too (refusalNow restarts the running model with its R: /m/models "running")
+    (directoryOnly || Spec.v ? Promise.resolve() : Spec.load()).then(() => (Models.list ? null : loadModels().catch(() => {}))).then(() => settingsCall(null))
+      .then((b) => { cur = b; render(); }, (e) => body.replaceChildren(h("div", { class: "sheet-note fit-warn" }, e.message)));
   }
 
   // --- stop: Strata only, or everything ---
@@ -222,7 +317,7 @@ const Setup = (() => {
         all.disabled = !!(Store.S.strata && Store.S.strata.online);
         if (typeof EnvCheck !== "undefined") EnvCheck.guide(list, all);   // 11/15 係 C env: not supported -> no start
         all.onclick = () => {
-          const r = start.engine ? null : Spec.v?.recommended_r ?? start.default_r ?? 7;
+          const r = start.engine ? null : Spec.rec(start) ?? start.default_r ?? 7;   // 12/08: Melc の勧めの R（engine の物は tail skip 無し）
           const name = r == null ? start.name : `${start.name} ${rLabel(r)}`;
           startStrata(start.preset, { model: start.id, r, name }).catch((e) => toast(e.message));
           sh.close();
@@ -266,10 +361,39 @@ const Setup = (() => {
     asked = true;
     try { if (sessionStorage.getItem("dsh-setup-later")) return; } catch { /* private */ }
     await loadModels();
-    if (Models.list && Models.list.first_run) openGuide();
+    const L = Models.list;
+    // 0.2.0（11/27 strata-desktop）: the model list could not be read (no model counted): say so in short - the reason is in the
+    // relay's log - instead of a guide with nothing to download
+    if (L && L.catalog_error && !(L.models || []).length) { toast(tr("Could not read the model list.")); return; }
+    if (L && L.first_run && guideHasWork(L)) openGuide();
+  }
+  // 0.2.0（11/27 strata-desktop）: first_run with nothing to fetch - the model list could not be read (no model counted), or a
+  // shared part counted missing with 0 bytes left (a list and the files out of step, e.g. after a parts update) - showed
+  // "ダウンロード（0 GiB）" that could not be pressed.  The guide opens only when there is something to download or a download runs.
+  function guideHasWork(L) {
+    const ms = (L.models || []).filter((m) => !m.pending);
+    if ((L.queue || []).length || ms.some(dlActive)) return true;
+    const haveModel = ms.some((m) => m.local.complete);
+    const m = haveModel ? ms.find((x) => x.local.complete && x.shared_missing && x.shared_missing.length) : ms.find((x) => x.recommended) || ms[0];
+    if (!m) return false;
+    const need = (m.local.complete ? 0 : m.local.total_bytes - m.local.have_bytes) + (m.shared_bytes || 0);
+    return need > 0;
   }
   Store.on((topic) => { if (topic === "conn") maybeGuide(); });
   setTimeout(maybeGuide, 1500);
 
-  return { openSettingsSheet, openStopSheet, openGuide, settingsCall, modelDirectoryShortcut, launcher: () => !!(Models.list && Models.list.launcher) };
+  // 11/20 0.1.3 本人の決定（GitHub Issue #5）: 画面の言語を起動の道具の設定 ui_lang にも残し，窓の部品（閉じる小窓・起動中・状態の窓）が
+  // 同じ言語で出るようにする．「自動」は auto（窓の部品は OS の言語）．起動の道具から起こした中継でなければ何もしない（404 は黙る）
+  async function saveLang(code) {
+    try { await settingsCall({ ui_lang: code || "auto" }); } catch { /* 起動の道具が無い中継・古い起動の道具 */ }
+  }
+  // 開いたときに 1 回: 0.1.2 までに画面で選んだ言語（この端末にだけ残っていた）を ui_lang にそろえる
+  async function syncLang() {
+    try {
+      const b = await settingsCall(null);
+      const want = I18n.saved() || "auto";
+      if (b.settings && b.schema && b.schema.ui_lang && (b.settings.ui_lang || "auto") !== want) await saveLang(want);
+    } catch { /* 同上 */ }
+  }
+  return { openSettingsSheet, openStopSheet, openGuide, settingsCall, saveLang, syncLang, modelDirectoryShortcut, launcher: () => !!(Models.list && Models.list.launcher) };
 })();

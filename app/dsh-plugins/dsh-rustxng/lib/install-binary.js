@@ -16,8 +16,16 @@ import { join } from 'node:path';
 /** Upstream repository that publishes the release assets. */
 export const RELEASE_REPO = 'sahenjp/RustXNG';
 
-/** Version used when the "latest release" lookup is unavailable (rate limits, offline API). */
-export const PINNED_VERSION = '0.4.1';
+/**
+ * Sync-Strata (11/26, engine 3): RustXNG's GitHub repository and releases are gone (HTTP 404 since 2026-11-22); its author
+ * publishes the releases on GitLab instead (https://gitlab.com/sahenjp/rustxng-mirror, the generic package registry of
+ * project 89398191; the author's GitHub account pointed there on 2026-11-25).  Downloads come from there, at a pinned
+ * version, with no "latest" lookup (the newest GitLab release has no Windows build).
+ */
+export const RELEASE_BASE = 'https://gitlab.com/api/v4/projects/89398191/packages/generic/rustxng';
+
+/** Version used when none is asked (Sync-Strata's launcher always asks one). */
+export const PINNED_VERSION = '0.32.0';
 
 /**
  * Map a platform/arch pair onto a RustXNG release target triple.
@@ -54,9 +62,9 @@ export function assetName(tag, target) {
   return `rustxng-v${version}-${target.triple}${target.binary.endsWith('.exe') ? '.exe' : ''}`;
 }
 
-/** Asset download URL for a repository, tag and asset. */
-export function assetUrl(tag, name, repo = RELEASE_REPO) {
-  return `https://github.com/${repo}/releases/download/${tag}/${name}`;
+/** Asset download URL for a tag and asset (GitLab's generic package registry: .../<version>/<file>). */
+export function assetUrl(tag, name, base = RELEASE_BASE) {
+  return `${base}/${tag.replace(/^v/, '')}/${name}`;
 }
 
 /** Small helper so every request carries the same identity. */
@@ -75,23 +83,13 @@ async function request(fetchImpl, url, accept) {
  * @param {(message: string) => void} [options.log] Progress sink.
  * @returns {Promise<{tag: string, source: 'explicit'|'latest'|'pinned'}>} The chosen release.
  */
-export async function resolveTag({ version, fetchImpl = fetch, log } = {}) {
+export async function resolveTag({ version } = {}) {
   if (typeof version === 'string' && version.trim() !== '') {
     return { tag: version.trim().startsWith('v') ? version.trim() : `v${version.trim()}`, source: 'explicit' };
   }
-  try {
-    const response = await request(
-      fetchImpl,
-      `https://api.github.com/repos/${RELEASE_REPO}/releases/latest`,
-      'application/vnd.github+json',
-    );
-    const release = await response.json();
-    if (typeof release?.tag_name === 'string') return { tag: release.tag_name, source: 'latest' };
-    throw new Error('no tag_name in the response');
-  } catch (error) {
-    log?.(`[rustxng] could not ask GitHub for the latest release (${String(error)}); using v${PINNED_VERSION}`);
-    return { tag: `v${PINNED_VERSION}`, source: 'pinned' };
-  }
+  // Sync-Strata (11/26): no "latest" lookup (GitHub's API answers 404 for the repository now, and GitLab's newest release
+  // can lack a platform); the pinned version is used.
+  return { tag: `v${PINNED_VERSION}`, source: 'pinned' };
 }
 
 /**
@@ -112,6 +110,7 @@ export async function installBinary(options = {}) {
   const {
     dir = defaultDir(),
     version,
+    sha256,          // Sync-Strata (11/26): the launcher's pinned checksum; when given, the download must match it
     musl = false,
     force = false,
     platform = process.platform,
@@ -156,12 +155,16 @@ export async function installBinary(options = {}) {
   } catch {
     /* older releases may not publish it; the download still proceeds */
   }
+  const pinned = typeof sha256 === 'string' && /^[0-9a-f]{64}$/i.test(sha256.trim()) ? sha256.trim().toLowerCase() : undefined;
+  const actual = createHash('sha256').update(body).digest('hex');
+  if (pinned !== undefined && actual !== pinned) {
+    return { ok: false, code: 'checksum', tag, reason: `checksum mismatch with the pinned value (expected ${pinned}, got ${actual})` };
+  }
   if (expected !== undefined) {
-    const actual = createHash('sha256').update(body).digest('hex');
     if (actual !== expected) {
       return { ok: false, code: 'checksum', tag, reason: `checksum mismatch (expected ${expected}, got ${actual})` };
     }
-  } else {
+  } else if (pinned === undefined) {
     log?.(`[rustxng] no published checksum for ${name}; installing without verification`);
   }
 
@@ -187,5 +190,5 @@ export async function installBinary(options = {}) {
   if (platform !== 'win32') chmodSync(destination, 0o755);
 
   log?.(`[rustxng] installed ${destination}`);
-  return { ok: true, path: destination, tag, verified: expected !== undefined };
+  return { ok: true, path: destination, tag, verified: expected !== undefined || pinned !== undefined };
 }

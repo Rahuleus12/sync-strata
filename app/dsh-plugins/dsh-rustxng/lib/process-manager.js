@@ -132,6 +132,7 @@ export function createProcessManager({ getConfig, log, probeHealth, stateDir, in
       idleMinutes: Number(read(cfg.idleMinutes, 60)) || 0,
       download: read(cfg.download, true) !== false,
       version: String(read(cfg.version, '') ?? '').trim(),
+      sha256: String(read(cfg.sha256, '') ?? '').trim(),   // Sync-Strata (11/26): the launcher's pinned checksum
     };
   };
 
@@ -255,6 +256,7 @@ export function createProcessManager({ getConfig, log, probeHealth, stateDir, in
       const installed = await installBinary({
         dir: defaultDir(),
         version: cfg.version === '' ? undefined : cfg.version,
+        sha256: cfg.sha256 === '' ? undefined : cfg.sha256,
         log,
         ...installOptions,
       });

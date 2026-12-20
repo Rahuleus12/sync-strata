@@ -283,12 +283,39 @@ def cmd_remote_url(argv):
     return 0 if v["urls"] or v["setting"] == "off" else 1
 
 
+def running_window(s):
+    """0.2.1 #6（12/13 エンジン 3．GitHub #14）: 起こし直す dsh の文脈の窓を，今動いている物に合わせる（s を書き換える）．
+    sync up は dsh をエンジンと同じ長さ（make_config に渡す s["context"]＝エンジンの --max-context）で起こす．長い文脈（Melc-L の
+    1,048,576）は sync up の時に s に入るだけで設定には無いので，前は設定の長さ（H.effective()．多くの PC で 262,144）で起こし直し，
+    会話画面の文脈長と要約の始まりが短くなっていた．
+    1. エンジンが動いていれば，その起動の --max-context と --kv（run\\cfg\\started.json．sync up の already-up の道と同じ読み方）．
+    2. エンジンが動いていなければ，今の dsh を起こした時の窓（procs の dsh.ctx．止める前に読む）．
+    3. どちらも無ければ設定のまま．戻り値は使った物（"engine"・"dsh"・None）"""
+    try:
+        run = H._sync_ctx.running(H)
+    except Exception:     # noqa: BLE001  読めなければ次へ
+        run = None
+    if run and run.get("context"):
+        s["context"] = int(run["context"])
+        s["kv_format"] = run.get("kv_format") or s.get("kv_format")
+        return "engine"
+    try:
+        rec = (H.procs().get("dsh") or {}).get("ctx") if H.alive("dsh") else None
+        if rec:
+            s["context"] = int(rec)
+            return "dsh"
+    except (TypeError, ValueError):
+        pass
+    return None
+
+
 def cmd_remote_apply(argv):
     """自分で起こした dsh と中継を起こし直す（会話の中継とエンジンはそのまま）．常駐の dsh には触れない"""
     s = H.effective()
     if H.listening(s["dsh_port"]) and not H.alive("dsh"):
         print(f"dsh（{s['dsh_port']}）は自分で起こした物ではないので，起こし直せません．")
         return 1
+    running_window(s)  # 0.2.1 #6: 止める前に（procs の dsh.ctx は止めると消える）
     time.sleep(0.5)    # 中継から呼ばれたとき: 中継が答えを返し終えるのを待つ
     if H.procs().get("dsh-node"):
         H.stop("dsh-node")

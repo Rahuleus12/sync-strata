@@ -71,7 +71,7 @@ function ui() {
   let sheet;
   let poll;
   const ctx = vm.createContext({
-    h, tr, URLSearchParams, ICONS: {}, I18n: { num: String },
+    h, tr, URLSearchParams, ICONS: {}, I18n: { num: String }, performance: { now: () => Date.now() }, requestAnimationFrame: () => 0,
     Store: { S, modelInfo: (sel) => S.catalog?.groups.find((g) => g.id === sel.provider)?.models.find((m) => m.id === sel.model),
       on: (fn) => { listeners.add(fn); return () => listeners.delete(fn); }, refreshStrata: async () => emit('strata') },
     setTimeout: (fn) => { poll = fn; return 1; }, clearTimeout() { poll = null; }, toast() {},
@@ -108,7 +108,7 @@ test('Qwen chat routes omit legacy ranks and external providers and retain compa
   ]);
   routes[1].click();
   assert.deepEqual(u.changes, [{ ...route('strata-r7'), reasoningEffort: 'low' }]);
-  assert.deepEqual(u.requests, []);
+  assert.deepEqual(u.requests, ['/m/settings']);   // the picked effort is remembered for the next new session (no model requests)
 });
 
 test('the picker and new-chat default require the exact running Inkling variant in the catalog', () => {

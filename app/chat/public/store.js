@@ -27,8 +27,24 @@ const Store = (() => {
   let generation = 0;
 
   const emit = (topic, id) => { for (const f of listeners) f(topic, id); };
-  // Forks have a parentSessionId for lineage, but only subagents need a parent address.
   const isTop = (s) => s.origin !== "subagent";
+  // 11/27 (Sync-Strata 0.2.0, m1127-gui-delete): chats deleted completely.  dsh keeps a chat it has loaded in its list until it lets
+  // the chat go (a restart), though its files are gone; the relay remembers what it deleted (GET /m/chat/purged) and the page
+  // leaves those out.  A relay without it answers 404: nothing is left out.
+  const purged = new Set();
+  const shown = (s) => !purged.has(s.sessionId);
+  async function loadPurged() {
+    try {
+      const r = await fetch("/m/chat/purged", { credentials: "same-origin", cache: "no-store" });
+      if (!r.ok) return;
+      const b = await r.json();
+      for (const id of (b && b.ids) || []) purged.add(id);
+    } catch { /* an older relay */ }
+  }
+  function forget(ids) {
+    for (const id of ids || []) { purged.add(id); S.sessions.delete(id); S.children.delete(id); }
+    emit("sessions");
+  }
 
   function stopStreams() {
     for (const stop of stops.splice(0)) stop();
@@ -64,14 +80,14 @@ const Store = (() => {
     if (S.conn !== "online") setConn("connecting");
     let list;
     try {
-      list = await Api.listSessions();
+      [list] = await Promise.all([Api.listSessions(), loadPurged()]);
     } catch (e) {
       if (gen === generation) fail(e);
       return;
     }
     if (gen !== generation) return;
-    S.sessions = new Map(list.items.filter(isTop).map((s) => [s.sessionId, s]));
-    S.children = new Map(list.items.filter((s) => !isTop(s)).map((s) => [s.sessionId, s]));
+    S.sessions = new Map(list.items.filter(isTop).filter(shown).map((s) => [s.sessionId, s]));
+    S.children = new Map(list.items.filter((s) => !isTop(s)).filter(shown).map((s) => [s.sessionId, s]));
     if (!S.catalog) Api.modelCatalog().then((c) => { S.catalog = c; emit("catalog"); }).catch(() => {});
     const onErr = (err) => { if (err.code !== "socket-closed") console.warn("stream error", err); };
     stops.push(Api.mux.open("$events", {}, { item: onEvent, error: onErr }));
@@ -94,7 +110,7 @@ const Store = (() => {
       // started before the loaded part of its history showed none)
       const mapOf = (id) => (S.sessions.has(id) ? S.sessions : S.children.has(id) ? S.children : null);
       if (item.event === "api-session/added") {
-        if (a) (isTop(a) ? S.sessions : S.children).set(a.sessionId, a);
+        if (a && shown(a)) (isTop(a) ? S.sessions : S.children).set(a.sessionId, a);   // 11/27: not a deleted chat
         emit("sessions");
       } else if (item.event === "api-session/removed") {
         S.sessions.delete(a);
@@ -307,7 +323,7 @@ const Store = (() => {
 
   return {
     S, start, pollStrata, refreshStrata, title, workspaceOf, workspaceName, pendingFor, selection, modelInfo, sortedSessions,
-    groupedSessions, archivedSessions, isPinned, isArchived, applyRegistry, removeWorkspace, setTitle,
+    groupedSessions, archivedSessions, isPinned, isArchived, applyRegistry, removeWorkspace, setTitle, forget,
     runningAll, childrenOf, runningUnder, subLabel, isChild, routeOf,
     on(f) { listeners.add(f); return () => listeners.delete(f); },
   };
@@ -355,6 +371,7 @@ const ICONS = {
   close: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" /></svg>',
   pin: '<svg viewBox="0 0 24 24"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6" /></svg>',
   archive: '<svg viewBox="0 0 24 24"><path d="M4 5h16v4H4zM5.5 9v9a1.5 1.5 0 001.5 1.5h10a1.5 1.5 0 001.5-1.5V9M10 13h4" /></svg>',
+  trash: '<svg viewBox="0 0 24 24"><path d="M4 7h16M9.5 7V4.5h5V7M6 7l1 12.5A1.5 1.5 0 008.5 21h7a1.5 1.5 0 001.5-1.5L18 7M10 11v6M14 11v6" /></svg>',   // 11/27 (Sync-Strata 0.2.0): delete completely
   restore: '<svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 108-8 8 8 0 00-6 2.7M4 4v4h4" /></svg>',
   edit: '<svg viewBox="0 0 24 24"><path d="M5 19l1-4L16.5 4.5a2 2 0 013 3L9 18zM14.5 6.5l3 3" /></svg>',
   up: '<svg viewBox="0 0 24 24"><path d="M12 19V6M6 11l6-6 6 6" /></svg>',

@@ -42,6 +42,17 @@ function pendingPreview(id) {
 // 11/14: on the wide layouts the list stays beside the session: the card of the open session is marked
 const isCurrent = (id) => !!(window.dshRoute && dshRoute.wide() && (dshRoute.session() || {}).id === id);
 
+// 0.2.0（11/27）: a row's live state from the relay (null: Strata does not work for it now, or an older relay without the fields)
+// 12/02: the same stage as the chat screen and the pill (StageLive: the open chat's stream decides once it has begun)
+function rowStage(id) {
+  const st = Store.S.strata;
+  if (!st || !st.online) return null;
+  const sg = StageLive.stageOf(id);
+  if (sg) return sg === "reading" ? tr("Reading") : sg === "thinking" ? tr("Thinking") : tr("Writing");
+  if (Array.isArray(st.waiting) && st.waiting.includes(id)) return tr("Waiting its turn");
+  return null;
+}
+
 // One card. o: {go, onMore(id), snippet}. The "…" button and a long press both open the session's menu.
 function sessionCard(s, o) {
   const id = s.sessionId;
@@ -50,7 +61,10 @@ function sessionCard(s, o) {
   const running = s.running;
   const archived = Store.isArchived(id);
   const pinned = Store.isPinned(id);
-  const stateText = archived ? tr("Archived") : running ? tr("Running") : preview ? tr("Needs reply") : tr("Idle");
+  // 0.2.0（11/27）: the row's state from the same place as the pill (the relay's chat / waiting / stage): the chat Strata works for says
+  // 読み込み中・考え中・書き込み中, one queued for Strata says 順番待ち; otherwise dsh's own state as before
+  const live = rowStage(id);
+  const stateText = archived ? tr("Archived") : live || (running ? tr("Running") : preview ? tr("Needs reply") : tr("Idle"));
   const stateCls = running ? "state run" : preview ? "state wait" : "state";
   const kids = Store.runningUnder(id); // 11/2: its subagents that run now
   const more = h("button", { class: "icon-btn small card-more", type: "button", "aria-label": tr("Actions"), html: ICONS.more });
@@ -86,12 +100,12 @@ function CardList(body, go, firstRise) {
     if (d.kind !== "card") return `${d.kind}|${d.text || d.n}`;
     const id = d.s.sessionId;
     const w = Store.workspaceOf(id);
-    return ["c", id, Store.title(id), d.s.running, Store.runningUnder(id), pendingPreview(id) || "", fmtRowTime(d.s.updatedAt), w ? Store.workspaceName(w) : "",
+    return ["c", id, Store.title(id), d.s.running, rowStage(id) || "", Store.runningUnder(id), pendingPreview(id) || "", fmtRowTime(d.s.updatedAt), w ? Store.workspaceName(w) : "",
       Store.isPinned(id), Store.isArchived(id), d.snippet || "", isCurrent(id)].join("|");
   };
   const build = (d) => {
     if (d.kind === "label") return h("div", { class: "group-label" }, d.text);
-    if (d.kind === "empty") return h("div", { class: "empty muted" }, d.text);
+    if (d.kind === "empty") return h("div", { class: "empty muted", style: d.pre ? "white-space: pre-line; text-align: left; padding: 24px 16px" : null }, d.text);
     if (d.kind === "foot") return h("div", { class: "foot muted" }, d.text);
     if (d.kind === "archive") {
       return h("button", { class: "archive-row", type: "button", onclick: () => go("#/archived") },
@@ -151,6 +165,41 @@ function CardList(body, go, firstRise) {
   };
 }
 
+// 0.2.0（11/27 ⑬）: the Sync-Strata version for the list's last line, read once per page (sync.py update check --local, no network).
+// null until known, false when it cannot be read (the line is then left out).
+const appVersion = { value: null, asked: false };
+function loadAppVersion(then) {
+  if (appVersion.asked) return;
+  appVersion.asked = true;
+  fetch("/m/update?local=1", { headers: { "x-dsh-mobile": "1" }, credentials: "same-origin", cache: "no-store" })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((b) => { const v = b && typeof b.current === "string" ? b.current.trim() : ""; appVersion.value = /^[0-9][0-9A-Za-z.\-+]*$/.test(v) ? v : false; then(); })
+    .catch(() => { appVersion.value = false; });
+}
+
+// 12/07 engine 3 (0.2.0, m1207-dsh-guard): when dsh's session list fails because a service it needs did not start
+// ("session/list: active Service "sessionController" is unavailable": dsh stopped at start on a file in its home it cannot read),
+// the empty list says so and what to do, with dsh's own error line and what the launcher's check moved before dsh started
+// (GET /m/chat/dsh-health), instead of "No sessions yet".  Asked at most once a minute.
+const dshHealth = { value: null, at: 0, down: false };
+const DSH_DOWN_RE = /Service "?sessionController"? is unavailable/;   // 12/07 (review R8): only the list's service
+function loadDshHealth(then) {
+  if (Date.now() - dshHealth.at < 60000) return;
+  dshHealth.at = Date.now();
+  fetch("/m/chat/dsh-health", { credentials: "same-origin", cache: "no-store" })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((b) => { dshHealth.value = b && b.ok ? b : null; then(); })
+    .catch(() => {});
+}
+function dshDownText() {
+  const v = dshHealth.value;
+  const parts = [tr("The session list cannot be read: dsh stopped at start on a file it cannot read.")];
+  if (v && v.guard && v.guard.moved) parts.push(tr("{0} item(s) it could not read were moved to {1} (not deleted).", [v.guard.moved, v.guard.quarantine || ""]));
+  parts.push(tr("Close Sync-Strata with “Close everything” and start it again. If this stays, send the line below to the developer."));
+  if (v && Array.isArray(v.errors) && v.errors.length) parts.push(v.errors[v.errors.length - 1]);
+  return parts.join("\n");
+}
+
 // dsh's full-text session search is an opt-in feature (off unless its config says openAt: first-search / startup).
 // While it is off, searching matches titles only; the first "disabled" answer is remembered for the page's life.
 let contentSearchOn = true;
@@ -165,9 +214,10 @@ function ListView(go) {
 
   const body = h("div", { class: "list-body" });
   const list = CardList(body, go, Store.S.sessions.size === 0);
-  // 11/2: while Strata reads or writes, the pill opens the session it works for (a subagent's too); otherwise start/stop
-  const pill = h("button", { class: "pill-slot", type: "button", "aria-label": tr("Strata status (opens the session it is writing for)"),
-    onclick: () => (strataBusy() ? jumpToWriting(go) : openStrataSheet()) });
+  // 0.2.0（11/27 本人の頼み ③）: the pill always opens one sheet: the running and waiting chats, then the Strata sheet's button
+  // (before: one chat -> straight to it, several -> a list, none -> the Strata sheet)
+  const pill = h("button", { class: "pill-slot", type: "button", "aria-label": tr("Strata status (the running sessions)"),
+    onclick: () => openStatusSheet(go) });
   const wsChip = h("button", { class: "chip ghost-chip", type: "button", onclick: () => openWorkspaceSheet({
     currentId: filter, includeAll: true, title: tr("Filter by workspace"),
     onPick: (w) => { filter = w.workspaceId; localStorageSet("dsh-mobile-filter", filter); render(); },
@@ -268,13 +318,21 @@ function ListView(go) {
     const out = [];
     if (p.length) out.push({ kind: "label", text: tr("Pinned") }, ...p.map((s) => ({ kind: "card", s })));
     for (const g of groupByDay(r, (s) => s.updatedAt)) out.push({ kind: "label", text: g.label }, ...g.items.map((s) => ({ kind: "card", s })));
-    if (!p.length && !r.length) out.push({ kind: "empty", text: tr("No sessions yet") });
+    if (!p.length && !r.length) {
+      // 12/07 (m1207-dsh-guard): an empty list is "No sessions yet" only when the list was read
+      const c = Store.S.conn;
+      // kept while the store retries ("connecting" between the tries clears the error), dropped once the list is read
+      if (c === "offline") dshHealth.down = DSH_DOWN_RE.test(Store.S.connError || "");
+      else if (c === "online") dshHealth.down = false;
+      const down = !!dshHealth.down;
+      if (down) loadDshHealth(render);
+      out.push({ kind: "empty", pre: down, text: down ? dshDownText() : c === "online" ? tr("No sessions yet") : tr("Connecting…") });
+    }
     const n = Store.archivedSessions().length;
     if (n) out.push({ kind: "archive", n });
-    if (window.dshVersion) {
-      const d = new Date(Number(window.dshVersion));
-      out.push({ kind: "foot", text: tr("Page version {0}", [`${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`]) });
-    }
+    // 0.2.0（11/27 本人の頼み ⑬）: 「Sync-Strata 0.2.0」 - the version the launcher knows (the same as the update sheet's "Current
+    // version": GET /m/update?local=1), no date.  When it cannot be read (an older relay), no line at all.
+    if (appVersion.value) out.push({ kind: "foot", text: tr("Sync-Strata {0}", [appVersion.value]) });
     return out;
   }
 
@@ -291,19 +349,21 @@ function ListView(go) {
 
   const off = Store.on((topic) => {
     if (["sessions", "workspaces", "projections", "pending", "status"].includes(topic)) render();
-    if (topic === "conn") renderConn();
-    if (topic === "strata") pill.replaceChildren(strataPill());
+    if (topic === "conn") { renderConn(); render(); }   // 12/07 (m1207-dsh-guard): the empty list's text follows the connection too
+    if (topic === "strata") { pill.replaceChildren(strataPill()); render(); }   // 0.2.0: the rows' live state too (redraws only what changed)
   });
   const tick = setInterval(render, 30000);
   pill.replaceChildren(strataPill());
   render();
   renderConn();
+  loadAppVersion(() => { if (el.isConnected) render(); });
   // 11/14: Ctrl/⌘+K (wide.js) opens the search; the open session's card follows the route on wide layouts
   const onSearchKey = () => { if (el.isConnected) openSearch(); };
   const onRoute = () => { if (window.dshRoute && dshRoute.wide()) render(); };
   document.addEventListener("dsh:search", onSearchKey);
   window.addEventListener("hashchange", onRoute);
-  return { el, destroy() { off(); clearInterval(tick); clearTimeout(searchTimer); document.removeEventListener("dsh:search", onSearchKey); window.removeEventListener("hashchange", onRoute); } };
+  document.addEventListener("sync-stage", render);   // 12/02: a row's stage moves with the open chat's answer (StageLive), not a second later
+  return { el, destroy() { off(); clearInterval(tick); clearTimeout(searchTimer); document.removeEventListener("dsh:search", onSearchKey); window.removeEventListener("hashchange", onRoute); document.removeEventListener("sync-stage", render); } };
 }
 
 function ArchivedView(go) {
@@ -336,8 +396,15 @@ function NewView(go) {
   let sel = null;
   // 11/10: 新しい会話はいつも R4・低で始める（本人）．dsh の既定（最後にどこかで選んだモデル）には左右されない．
   // この画面でモデルを選び直したときだけそれに従う．R4 が一覧にないとき（dsh の設定から消したなど）は dsh の既定
-  const NEW_DEFAULT = DSH_CONFIG.newSessionModel;
-  const newDefault = () => defaultChatRoute(Store.modelInfo(NEW_DEFAULT) ? NEW_DEFAULT : Store.selection(null));
+  // 12/09 エンジン 3（直し 2．本人の決め 16:24）: R は「この PC に推奨」の R（動いているモデル，止まっていれば最後に起動したモデルの．
+  // モデルの選びの印と同じ），エフォートは最後のセッションで選んだ物（初回は config.js の低）．中身は composer.js の newSessionSelection．
+  // この画面で選び直したときはそれに従う（前と同じ）．推奨が分からない・その R が dsh の一覧に無い時は前と同じ（config.js の R4，無ければ dsh の既定）
+  const newDefault = () => newSessionSelection();
+  // 推奨（GET /m/spec）と覚えたエフォート（GET /m/settings）を聞き，答えが来たら入力欄の札を書き直す．送るときは，それを最大 1.5 秒だけ
+  // 待ってから選ぶ（すぐに打って送っても推奨の R で始まるように．どちらも PC の中の速い問い合わせで，ふつうは画面を開いた時に済んでいる）
+  const asks = Promise.all([Spec.v ? null : Spec.load(), NewEffort.load()]);
+  const asked = Promise.race([asks, new Promise((r) => setTimeout(r, 1500))]);
+  asks.then(() => composer.refresh());
   const wsChip = h("button", { class: "chip big", type: "button" });
   const composer = Composer({
     getSelection: () => sel || newDefault(),
@@ -353,15 +420,17 @@ function NewView(go) {
       if (atts && atts.some((a) => a.kind === "image") && st && st.online && !st.images) {   // 会話を作る前に（空の会話を残さない）
         throw new Error(tr("The running Strata cannot read images. Restart Strata, then send again (the images are still in the box)"));
       }
-      const use = sel || newDefault();
+      const use = () => sel || newDefault();   // 12/09: chosen when the session is made (after the asks above), not when the button is pressed
       if (!creating) {
         const key = `new:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`;
         tmpKey = key;
         creating = (async () => {
           const { sessionId } = await Api.createSession(w.workspaceId);
           try {
-            if (use) await Api.selectModel(sessionId, use.provider, use.model, use.reasoningEffort);
-            return { sessionId, route: use };
+            await asked;
+            const u = use();
+            if (u) await Api.selectModel(sessionId, u.provider, u.model, u.reasoningEffort);
+            return { sessionId, route: u };
           } catch (routeError) {
             // Open the created chat but don't send under dsh's fallback route.
             return { sessionId, routeError };
@@ -443,9 +512,14 @@ function NewView(go) {
     hero, sending,
     h("div", { class: "bottom" }, h("div", { class: "chips" }, wsChip), composer.el));
 
+  let shownDefault = "";   // 12/09: the start values last drawn in the box (redrawn when the running model's recommended R changes)
   const off = Store.on((topic) => {
     if (topic === "workspaces") renderWs();
-    if (topic === "catalog" || topic === "projections" || topic === "strata") composer.refresh();
+    if (topic === "catalog" || topic === "projections") composer.refresh();
+    if (topic === "strata" && !sel) {
+      const k = JSON.stringify(newDefault());
+      if (k !== shownDefault) { shownDefault = k; composer.refresh(); }
+    }
   });
   renderWs();
   setTimeout(() => composer.focus(), 50);

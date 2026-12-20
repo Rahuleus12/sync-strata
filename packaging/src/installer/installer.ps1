@@ -12,7 +12,8 @@ Sync-Strata の配布物の本体．setup.cmd・update.cmd・uninstall.cmd か�
 置き場は 3 つ: アプリ（-AppDir．更新で入れ替える）／モデル（settings.json の models_dir．落とし直さない）／
 利用者の物（SYNC_HOME．設定と会話．update と rollback は触らない）．
 管理者の権限は使わない（PATH・レジストリ・Program Files に触れない）．何度流しても同じ結果になる．
-終了コード: 0 済んだ（何もすることが無かったも含む），5 断った（sha256 の不一致・一覧の誤り），6 失敗（前の版のまま），7 動いているので入れ替えない．
+終了コード: 0 済んだ（何もすることが無かったも含む），5 断った（sha256 の不一致・一覧の誤り），6 失敗（前の版のまま），7 動いているので入れ替えない，
+            8 一部だけ入れ替えた（update で GPU を調べられず，GPU 別のエンジンは前の版．ほかの部品は新しい．もう一度 update を流す．12/04）．
 #>
 param(
     [Parameter(Position = 0)][ValidateSet('setup', 'update', 'rollback', 'uninstall', 'status')][string]$Command = 'setup',
@@ -24,7 +25,7 @@ param(
     [switch]$NoShortcuts,   # アイコンを作らない
     [switch]$NoModelSearch, # モデルの置き場を探さない
     [switch]$Full,          # 入っている部品の全ファイルの sha256 を計り直す（既定は大きさか時刻が変わった物だけ）
-    [switch]$Force,         # rollback で戻した版も，もう一度入れる
+    [switch]$Force,         # 12/13 #17 から使わない（戻した版も入れるのが既定．前の版の更新の道具が渡すので受ける）
     [switch]$Yes,           # uninstall で聞かない（-RemoveData が無ければモデルと SYNC_HOME は残す）
     [switch]$RemoveData,    # uninstall でモデルと SYNC_HOME も消す
     [string]$Report         # 結果を JSON でこのファイルに書く（試し用）
@@ -68,6 +69,11 @@ function Remove-Tree([string]$p) {
     # Remove-Item -Recurse は数万ファイルで遅いので rmdir を使う（node_modules で 10 倍以上違う）
     if (Test-Path -LiteralPath $p) { cmd.exe /c "rmdir /s /q `"$p`"" | Out-Null }
     if (Test-Path -LiteralPath $p) { throw "消せなかった（使われているファイルがある）: $p" }
+}
+function Remove-StageDir {
+    # 12/01: 終わりの片づけ．ほかの処理がまだつかんでいて消せなくても，記録（state.json）は書く（前はここで止まり，入れた部品が
+    # 記録に載らなかった）．残った .stage は，次の流れで消える
+    try { Remove-Tree $StageDir } catch { Say "   （.stage を消せなかった．次の流れで消える: $($_.Exception.Message)）" }
 }
 function Get-Prop($o, [string]$name, $default = $null) {
     if ($null -ne $o -and $o.PSObject.Properties[$name]) { return $o.$name } else { return $default }
@@ -181,6 +187,8 @@ function Get-Archive($feed, $c) {
     } else {
         $p = [IO.Path]::GetFullPath((Join-Path $feed.base ($rel -replace '/', '\')))
         if (-not $p.StartsWith($feed.base, [StringComparison]::OrdinalIgnoreCase)) { throw "一覧が置き場の外のファイルを指している: $rel" }
+        # 0.2.1 #9（12/13 エンジン 3）: 公開のリリースと同じ平らな並び（make_release の置き場．components\ の段が無い）は，一覧の隣に名前だけで置いた zip
+        if (-not (Test-Path -LiteralPath $p)) { $flat = Join-Path $feed.base ([IO.Path]::GetFileName($rel)); if (Test-Path -LiteralPath $flat -PathType Leaf) { $p = $flat } }
         if (-not (Test-Path -LiteralPath $p)) {
             # 11/16 S2: 手で落とした部品の zip を setup の隣（展開したフォルダーか，その 1 つ上）に置けば，それを使う（ネットに出られない人・取りこぼし）
             foreach ($dd in @($script:DistRoot, $(if ($script:DistRoot) { Split-Path -Parent $script:DistRoot }))) {
@@ -262,7 +270,10 @@ function Get-Plan($c, $have) {
     $cmp = Compare-Version $have.version ([string]$c.version)
     if ($cmp -gt 0) { return @('skip', ('入っている {0} の方が新しい' -f $have.version)) }
     if ($cmp -lt 0) {
-        if ((Get-Prop $State.skip $id) -eq $c.version -and -not $Force) { return @('skip', ('{0} は戻した版なので入れない（-Force で入れる）' -f $c.version)) }
+        # 12/13 0.2.1 #17（本人の決め 案 A）: rollback で戻した版（state の skip）も入れる．setup・update は利用者が流す物なので，戻した後に
+        # 上げ直すと全部が新しい版になる（前は skip と同じ版を飛ばし，版の名前が上がった部品だけが古いまま残った．GitHub #7）．
+        # skip を見るのは更新の知らせ（update_core の --check）だけ
+        if ((Get-Prop $State.skip $id) -eq $c.version) { return @('install', ('{0} → {1}（前の版に戻していた部品を入れ直す）' -f $have.version, $c.version)) }
         return @('install', ('{0} → {1}' -f $have.version, $c.version))
     }
     if ($have.files_sha256 -ne $c.files_sha256) { return @('install', ('同じ版 {0} の作り直し' -f $c.version)) }
@@ -270,6 +281,13 @@ function Get-Plan($c, $have) {
 }
 
 # 確かめてから入れる: zip を作業場に展開 → 一覧の files_sha256 と全ファイルの sha256 → 前の版を .prev へ（同じ版の修理なら捨てる）→ 名前を変えて入れる．
+# 12/01: 展開した直後のフォルダーを，ほかの処理（ウイルス対策の走査など）が一瞬つかんでいる事がある（update-sim で 3 回に 1 回，.stage\pack が
+# Access denied）．10 回まで 0.5 秒おきに やり直す
+function Move-Dir([string]$from, [string]$to) {
+    for ($i = 0; ; $i++) {
+        try { [IO.Directory]::Move($from, $to); return } catch { if ($i -ge 9) { throw }; Start-Sleep -Milliseconds 500 }
+    }
+}
 function Install-Component($c, [string]$zip, [bool]$keepPrev) {
     $id = [string]$c.id
     $stage = Join-Path $StageDir $id
@@ -288,12 +306,24 @@ function Install-Component($c, [string]$zip, [bool]$keepPrev) {
             $p = Join-Path $PrevDir $id
             New-Item -ItemType Directory -Force $PrevDir | Out-Null
             Remove-Tree $p
-            [IO.Directory]::Move($dest, $p)
+            Move-Dir $dest $p
             $ps = Join-Path $StateDir "$id.scan.tsv"
             if (Test-Path -LiteralPath $ps) { Move-Item -LiteralPath $ps (Join-Path $StateDir "prev-$id.scan.tsv") -Force }
         } else { Remove-Tree $dest }
     }
-    [IO.Directory]::Move($stage, $dest)
+    try { Move-Dir $stage $dest } catch {
+        # 12/01: 新しい物を置けなかったら，.prev に移した前の版を元の場所に戻す（前は戻さず，部品が無くなった．
+        # pack が無いと rollback.cmd も動かない）．戻せなかったら，その事も文に入れる
+        $why = $_.Exception.Message
+        if ($keepPrev -and -not (Test-Path -LiteralPath $dest) -and (Test-Path -LiteralPath (Join-Path $PrevDir $id))) {
+            try {
+                Move-Dir (Join-Path $PrevDir $id) $dest
+                $ps = Join-Path $StateDir "prev-$id.scan.tsv"
+                if (Test-Path -LiteralPath $ps) { Move-Item -LiteralPath $ps (Join-Path $StateDir "$id.scan.tsv") -Force }
+            } catch { throw "$why  前の版も元の場所に戻せなかった（前の版は $(Join-Path $PrevDir $id) にある）: $($_.Exception.Message)" }
+        }
+        throw $why
+    }
     Write-Scan $dest (Join-Path $StateDir "$id.scan.tsv")
     return $t
 }
@@ -321,14 +351,38 @@ function Assert-NotRunning([string]$what) {
 # 1 回目は variant の無い部品（Python と起動の道具を含む）．その後に起動の道具の sync env で GPU を調べ（表は sync_env.py の 1 か所），
 # 2 回目にその variant の部品だけを入れる．合う物が無い（対応外）ときは入れない（最後の一覧に理由が出る）．
 $script:EngineVariant = $null
+$script:EngineCheck = $null     # 12/04: 'checked' = sync env が答えた（engine が空なら GPU に合う物が無い）／'failed' = 調べられなかった
+$script:RunLastUpdate = $null   # 12/01: この流れで入れ替えた部品の記録（Sync-Components の 2 回分をまとめる）
 function Get-EngineVariant {
+    $script:EngineCheck = 'failed'
     $py = Join-Path $AppBin 'python\python.exe'; $sy = Join-Path $AppBin 'launcher\sync.py'
     if (-not ((Test-Path -LiteralPath $py) -and (Test-Path -LiteralPath $sy))) { return $null }
     try {
         $env:SYNC_HOME = $SyncHome
         $j = (& $py -s -X utf8 $sy env --json --ascii 2>$null | Select-Object -Last 1) | ConvertFrom-Json
+        if ($j -and $j.PSObject.Properties['engine']) { $script:EngineCheck = 'checked' }
         return [string]$j.engine
     } catch { return $null }
+}
+# 12/04 エンジン 3（検閲解除の直し 3．管理の GO 17:31）: update で GPU 別のエンジン（engine-<種類>．strata.exe）を入れるかと，入れない時の知らせ．
+# 0.1.0〜0.1.4 の update は，GPU の種類が取れないと何も言わずに飛ばし，前の版の strata.exe が新しい serve の隣に残りえた（setup だけが知らせた）．
+#   調べられなかった（Python か起動の道具が無い・sync env が答えない）: 失敗（終了コード 8＝一部だけ入れ替えた．variant の無い部品は
+#     1 回目で入れ替え済みで，GPU 別のエンジンだけ前の版．版の名前を新しくしないので，次の update でもう一度入れる．エンジン 2 のレビュー
+#     18:17 の (f): 6 は「前の版のまま」の意味で使っているので分けた）
+#   この PC の GPU に合う物が無い（sync env が答えて engine が空）: 飛ばした（対応外の理由は起動の道具が起動の時に言う）
+#   版の一覧にその種類の部品が無い: 飛ばした
+function Resolve-EngineVariant($feed) {
+    if ($script:EngineCheck -ne 'checked') {
+        Add-Result '失敗' 'エンジン（この PC の GPU を調べられず，GPU 別のエンジンを入れ替えられなかった．ほかの部品は新しくなった．もう一度 update を流す）'
+        if (-not $script:ExitCode) { $script:ExitCode = 8 }     # 前の失敗（5・6）の番号は残す
+        return $false
+    }
+    if (-not $script:EngineVariant) { Add-Result '飛ばした' 'エンジン（この PC の GPU に合う物が無い）'; return $false }
+    if (-not @($feed.m.components | Where-Object { [string](Get-Prop $_ 'variant' '') -eq $script:EngineVariant }).Count) {
+        Add-Result '飛ばした' ('エンジン（版の一覧に {0} 用の部品が無い）' -f $script:EngineVariant)
+        return $false
+    }
+    return $true
 }
 function Sync-Components($feed, [bool]$isUpdate, [bool]$variants = $false) {
     $plans = @()
@@ -354,7 +408,9 @@ function Sync-Components($feed, [bool]$isUpdate, [bool]$variants = $false) {
         if ($x.action -eq 'skip') {
             # 11/21 0.1.4（#6）: 記録（state.json）が無い入れ先に setup を流し直したとき，入れ替えずに済んだ部品も記録に載せる
             # （載せないと，更新の道具が「入っていない」と見て全部を落とし直す）．中身は入っている物の版と files_sha256
-            if ($null -eq (Get-Prop $State.components $id) -and $x.have.version) {
+            $rcd = Get-Prop $State.components $id
+            # 12/01: 記録が書かれる前に止まった回の後（ディスクは新しいのに記録は古い）も，ここで記録をディスクに合わせる
+            if ($x.have.version -and ($null -eq $rcd -or ($x.have.files_sha256 -eq $c.files_sha256 -and [string](Get-Prop $rcd 'files_sha256') -ne $x.have.files_sha256))) {
                 Set-Prop $State.components $id ([pscustomobject]@{ version = [string]$x.have.version; files_sha256 = [string]$x.have.files_sha256;
                     sha256 = $(if ($x.have.files_sha256 -eq $c.files_sha256) { [string]$c.sha256 } else { '' }); at = (Get-Date).ToString('s') })
             }
@@ -373,6 +429,7 @@ function Sync-Components($feed, [bool]$isUpdate, [bool]$variants = $false) {
                 $changed += $id; Set-Prop $from $id $x.have.version; Set-Prop $to $id ([string]$c.version)
             }
             Set-Prop $State.components $id ([pscustomobject]@{ version = [string]$c.version; files_sha256 = [string]$c.files_sha256; sha256 = [string]$c.sha256; at = (Get-Date).ToString('s') })
+            if ([string](Get-Prop $State.skip $id) -eq [string]$c.version) { [void]$State.skip.PSObject.Properties.Remove($id) }   # 12/13 #17: 入れ直した版は，もう戻した版ではない
             $tag = @{ install = '入れた'; repair = '直した' }[$x.action]
             $rec.install_s = [Math]::Round($sw.Elapsed.TotalSeconds, 2)
             Add-Result $tag ('{0} {1}（{2}．{3:N0} ファイル {4}．{5:N1} 秒）' -f $id, $c.version, $x.why, [int]$c.files, (Fmt-MB ([double]$c.installed_bytes)), $sw.Elapsed.TotalSeconds)
@@ -384,10 +441,20 @@ function Sync-Components($feed, [bool]$isUpdate, [bool]$variants = $false) {
         [void]$Comps.Add([pscustomobject]$rec)
     }
     if ($changed.Count) {
-        $State.last_update = [pscustomobject]@{ at = (Get-Date).ToString('s'); ids = $changed; from = $from; to = $to; command = $Command }
+        # 12/01: 1 回の update で Sync-Components は 2 回流れる（共通の部品 → この PC の GPU のエンジン）．前は 2 回目が 1 回目の記録を
+        # 上書きし，rollback がエンジンだけを戻した（11/15 からの形．日常の家の update-sim で見つけた）．同じ流れの 2 回目は 1 回目の記録に足す
+        if ($script:RunLastUpdate) {
+            $lu = $script:RunLastUpdate
+            foreach ($cid in $changed) { Set-Prop $lu.from $cid (Get-Prop $from $cid); Set-Prop $lu.to $cid (Get-Prop $to $cid) }
+            $lu.ids = @(@($lu.ids) + @($changed) | Select-Object -Unique)
+        } else {
+            # 12/13 #17: release_from＝入れ替える前の版の名前（rollback が全部戻せた時に state の release をこれに戻す）
+            $lu = [pscustomobject]@{ at = (Get-Date).ToString('s'); ids = $changed; from = $from; to = $to; command = $Command; release_from = [string]$State.release }
+        }
+        $script:RunLastUpdate = $lu
+        $State.last_update = $lu
     }
-    $State.release = [string]$feed.m.release
-    Remove-Tree $StageDir
+    Remove-StageDir
 }
 
 # ---------------------------------------------------------------- アイコン
@@ -663,6 +730,7 @@ try {
                 $script:EngineVariant = Get-EngineVariant
                 if ($script:EngineVariant -and $script:ExitCode -ne 7) { Sync-Components $feed $false $true }
                 elseif (-not $script:EngineVariant) { Add-Result '飛ばした' 'エンジン（この PC の GPU に合う物が無い．下の「対応外」を見る）' }
+                if (-not $script:ExitCode) { $State.release = [string]$feed.m.release; [void]$State.PSObject.Properties.Remove('rolled_back') }     # 12/01: 途中で失敗した回は，版の名前を新しくしない．12/13 #17: 入れ直したら「戻した版」の印も消す
                 if ($script:ExitCode -ne 7) {
                     Set-Stubs
                     $State.feed = Get-Prop $feed.m 'update_feed' ''
@@ -686,9 +754,18 @@ try {
             if (-not $Source) { throw '更新の置き場が決まっていない: settings.json の update_feed にフォルダーか URL を書くか，update.cmd -Source <置き場> で．' }
             Say "Sync-Strata の update: 置き場 $Source"
             $feed = Open-Feed $Source
+            # 12/01: 前の update が途中で失敗していて，同じ版の続きなら，前の記録に足す（前は 2 回目の分だけになり，rollback が 1 回目の
+            # 部品を戻さなかった）
+            $old = $State.last_update
+            if ($old -and (Get-Prop $old 'incomplete' $false) -and [string](Get-Prop $old 'release') -eq [string]$feed.m.release) { $script:RunLastUpdate = $old }
             Sync-Components $feed $true
             $script:EngineVariant = Get-EngineVariant
-            if ($script:EngineVariant -and $script:ExitCode -ne 7) { Sync-Components $feed $true $true }
+            if ($script:ExitCode -ne 7 -and (Resolve-EngineVariant $feed)) { Sync-Components $feed $true $true }   # 12/04: 飛ばす時は言う
+            if (-not $script:ExitCode) { $State.release = [string]$feed.m.release; [void]$State.PSObject.Properties.Remove('rolled_back') }     # 12/01: 途中で失敗した回は，版の名前を新しくしない．12/13 #17: 入れ直したら「戻した版」の印も消す
+            if ($script:RunLastUpdate) {
+                Set-Prop $script:RunLastUpdate 'release' ([string]$feed.m.release)
+                Set-Prop $script:RunLastUpdate 'incomplete' ([bool]$script:ExitCode)
+            }
             if ($script:ExitCode -ne 7) { Set-Stubs }      # 11/17 H: 新しい部品 pack の update.cmd を入れた先へ（前は setup のときだけ）
             Write-JsonFile $State $StatePath
         }
@@ -696,6 +773,7 @@ try {
             $lu = $State.last_update
             if (-not $lu -or -not @($lu.ids).Count) { Say '戻せる物が無い（直前の update で入れ替えた部品が無い）．'; break }
             if (-not (Assert-NotRunning '戻し')) { break }
+            $notBack = @()
             foreach ($id in @($lu.ids)) {
                 $sw = [Diagnostics.Stopwatch]::StartNew()
                 $cur = Join-Path $AppBin $id; $prev = Join-Path $PrevDir $id
@@ -705,16 +783,34 @@ try {
                 $tmp = Join-Path $StageDir "swap-$id"
                 New-Item -ItemType Directory -Force $StageDir | Out-Null
                 Remove-Tree $tmp
-                [IO.Directory]::Move($cur, $tmp); [IO.Directory]::Move($prev, $cur); [IO.Directory]::Move($tmp, $prev)
-                Write-Scan $cur (Join-Path $StateDir "$id.scan.tsv"); Write-Scan $prev (Join-Path $StateDir "prev-$id.scan.tsv")
+                # 12/01: 途中で動かせなかったら今の版を元に戻し，その部品は last_update に残す（もう一度 rollback できる）
+                try {
+                    if (Test-Path -LiteralPath $cur) { Move-Dir $cur $tmp }
+                    try { Move-Dir $prev $cur } catch {
+                        if ((Test-Path -LiteralPath $tmp) -and -not (Test-Path -LiteralPath $cur)) { Move-Dir $tmp $cur }
+                        throw
+                    }
+                    # 今の版は もう前の版に戻っている．新しい版を .prev に置けなくても，戻した事は記録する（置けなかった物は .stage と一緒に消える）
+                    if (Test-Path -LiteralPath $tmp) { try { Move-Dir $tmp $prev } catch { Say ('   （{0}: 新しい版を .prev に残せなかった: {1}）' -f $id, $_.Exception.Message) } }
+                } catch {
+                    Add-Result '失敗' ('{0}: 戻せなかった（{1}）' -f $id, $_.Exception.Message); $script:ExitCode = 6; $notBack += $id; continue
+                }
+                Write-Scan $cur (Join-Path $StateDir "$id.scan.tsv"); if (Test-Path -LiteralPath $prev) { Write-Scan $prev (Join-Path $StateDir "prev-$id.scan.tsv") }
                 Set-Prop $State.skip $id $now.version
                 Set-Prop $State.prev $id ([pscustomobject]@{ version = $now.version; files_sha256 = $now.files_sha256 })
                 Set-Prop $State.components $id ([pscustomobject]@{ version = $t.version; files_sha256 = $t.files_sha256; at = (Get-Date).ToString('s') })
                 [void]$Comps.Add([pscustomobject]@{ id = $id; action = 'rollback'; from = $now.version; to = $t.version; install_s = [Math]::Round($sw.Elapsed.TotalSeconds, 2) })
-                Add-Result '戻した' ('{0} {1} → {2}（{3:N1} 秒．{1} は次の update でも入れない．入れるときは update -Force）' -f $id, $now.version, $t.version, $sw.Elapsed.TotalSeconds)
+                Add-Result '戻した' ('{0} {1} → {2}（{3:N1} 秒．{1} は更新の知らせに出さない．入れ直すときは更新を流す）' -f $id, $now.version, $t.version, $sw.Elapsed.TotalSeconds)
             }
-            $State.last_update = $null
-            Remove-Tree $StageDir
+            if ($notBack.Count) { $lu.ids = @($notBack); Set-Prop $lu 'incomplete' $false; $State.last_update = $lu } else {
+                $State.last_update = $null
+                # 12/13 #17（管理の判断 22:5x．作者の決め（0.2.1 で直す）の内）: 全部戻せた時は版の名前も前の版に戻す（前は新しい版の名前のままで，
+                # アプリの版の表示が中身と違った．GitHub #7）．戻した版の名前は rolled_back に残し，更新の知らせ（update_core の --check）は
+                # その版を出さない．前の版の名前が記録に無い（12/13 より前の update の記録）時は，前のとおり名前を変えない
+                $from = [string](Get-Prop $lu 'release_from' '')
+                if ($from) { Set-Prop $State 'rolled_back' ([string]$State.release); $State.release = $from }
+            }
+            Remove-StageDir
             Write-JsonFile $State $StatePath
         }
         'uninstall' {

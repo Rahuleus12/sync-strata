@@ -18,7 +18,7 @@ files_sha256 は files.tsv の sha256．setup はこれで「入っている物�
 最後に，配布物の全ファイルからこの PC の利用者名・PC の名前・ホームの道のり・作業場の道のりを探す（--deny-file で足せる）．
 見つかったら一覧を出して終了コード 3（--allow-private で 0 のまま）．
 
-11/16 21 時（エンジン 2，本人の指摘「組み立てがほぼ 1 コア」）: build_pack.py の写しに並べて流す形を足した．
+11/16 21 時（エンジン 2，作者の指摘：組み立てがほぼ 1 コアしか使っていない）: build_pack.py の写しに並べて流す形を足した．
   --jobs N     部品ごとにプロセスを分けて組む（既定 min(8, CPU 数)）．manifest の部品の並びは sources.json の順のまま
   --threads T  1 つの部品の中で，ファイルの大きさ・sha256（1 周目）と，読み・圧縮（2 周目の先読み）をスレッドで並べる
                （既定 8．zip に書くのは元と同じ順に 1 本で）．大きなファイル（--big-mib，既定 32）は元の流し込みのまま
@@ -137,6 +137,27 @@ def _precompress(p, arc, execs, big):
     return data, b''.join(out)
 
 
+
+def _stop_if_elf_not_exec(comp, files, execs):
+    """12/12 engine 3 (the owner's decision 12/12 10:1x, handoff-1212 section 1 C): a Linux component's runnable ELF files (x86-64; not
+    *.so, *.so.*, *.node, *.o, *.a) must be in its exec list, or setup.sh and update leave them 0644 (kits-0200i: dsh's ripgrep rg and
+    landlock-run, so dsh's grep and glob failed).  Stops the build when one is missing."""
+    if comp.get('os') != 'linux':
+        return
+    ex, miss = set(execs), []
+    for rel, p in files.items():
+        if rel in ex or re.search(r'\.so($|\.)|\.(node|o|a)$', os.path.basename(rel)):
+            continue
+        try:
+            with open(p, 'rb') as f:
+                h = f.read(20)
+        except OSError:
+            continue
+        if h[:4] == b'\x7fELF' and int.from_bytes(h[18:20], 'little') == 0x3E:
+            miss.append(rel)
+    if miss:
+        raise SystemExit(f"!! {comp['id']}: runnable ELF files not in the exec list of sources.json ({len(miss)}): {miss[:8]}")
+
 def build_component(comp, base, outdir, level, threads=1, big_mib=32):
     if threads <= 1:
         return _build_component_seq(comp, base, outdir, level)
@@ -154,6 +175,7 @@ def build_component(comp, base, outdir, level, threads=1, big_mib=32):
     meta = {'id': comp['id'], 'name': comp['name'], 'version': comp['version'], 'files': len(rows), 'installed_bytes': total,
             'files_sha256': files_sha}
     execs = sorted(r for r in files if any(fnmatch.fnmatch(r, e) for e in comp.get('exec', [])))
+    _stop_if_elf_not_exec(comp, files, execs)   # 12/12 (C)
     name = archive_name(comp)
     zp = os.path.join(outdir, 'components', name)
     os.makedirs(os.path.dirname(zp), exist_ok=True)
@@ -221,6 +243,7 @@ def _build_component_seq(comp, base, outdir, level):
             'files_sha256': files_sha}
     # 11/16 S2: Linux で実行できるようにするファイル（部品の exec の型．zip の中の道のり）．setup が chmod +x する
     execs = sorted(r for r in files if any(fnmatch.fnmatch(r, e) for e in comp.get('exec', [])))
+    _stop_if_elf_not_exec(comp, files, execs)   # 12/12 (C)
     name = archive_name(comp)
     zp = os.path.join(outdir, 'components', name)
     os.makedirs(os.path.dirname(zp), exist_ok=True)
@@ -258,7 +281,7 @@ def deny_patterns(extra_file, sources):
     home = os.environ.get('USERPROFILE')
     if home:
         pats.add(home); pats.add(home.replace('\\', '/'))
-    for c in sources['components']:      # 作業場の道のり（E:\Work のような，元の置き場の頭 2 段）
+    for c in sources['components']:      # 作業場の道のり（D:\work のような，元の置き場の頭 2 段）
         for fr in c['from']:
             p = os.path.normpath(os.path.join(sources['_base'], fr['src']))
             parts = p.split(os.sep)
@@ -297,19 +320,43 @@ def allow_strip(low):
     return low
 
 
-def scan_private(root, pats):
-    """配布物の全ファイル（zip は中身まで）から pats を探す（大文字小文字を区別しない．UTF-8 と UTF-16 の両方）．"""
-    needles = []
+def _needles(pats):
+    """検査の語ごとの針（語・探すバイト・JSON の書き方か）．
+    11/30 エンジン 3（管理 14:16 の頼み）: \\ を含む語（Windows の道のり）は，JSON や Python の文字列に書いた形（\\ が 2 つ．
+    "D:\\\\work"）も探す．元はこの形を見落とした（仮の kit の BUILD.json で確かめた）"""
+    out = []
     for p in pats:
         for enc in ('utf-8', 'utf-16-le'):
-            needles.append((p, p.lower().encode(enc)))
+            out.append((p, p.lower().encode(enc), False))
+        if '\\' in p:
+            e = p.replace('\\', '\\\\').lower()
+            for enc in ('utf-8', 'utf-16-le'):
+                out.append((p, e.encode(enc), True))
+    return out
+
+
+def _look_hits(needles, low):
+    """1 つのファイルで当たった語（元と同じ順・同じ数．JSON の書き方は，元の形が当たらなかった語に 1 回だけ足す）"""
+    out, seen = [], set()
+    for p, n, esc in needles:
+        if n in low:
+            if esc and p in seen:
+                continue
+            seen.add(p)
+            out.append(p)
+    return out
+
+
+def scan_private(root, pats):
+    """配布物の全ファイル（zip は中身まで）から pats を探す（大文字小文字を区別しない．UTF-8 と UTF-16 の両方．
+    \\ を含む語は JSON の書き方も．11/30）．"""
+    needles = _needles(pats)
     hits = {}
 
     def look(name, data):
         low = allow_strip(data.lower())     # 11/16: 公開のアカウント名は完全一致で許す
-        for p, n in needles:
-            if n in low:
-                hits.setdefault(p, []).append(name)
+        for p in _look_hits(needles, low):
+            hits.setdefault(p, []).append(name)
 
     for r, ds, fs in os.walk(root):
         for fn in fs:
@@ -327,17 +374,13 @@ def scan_private(root, pats):
 def _scan_file(job):
     """scan_private の 1 ファイル分（プロセスで）: 見つかった (pat, 名前) を元の look と同じ順に返す"""
     fp, rel, pats = job
-    needles = []
-    for p in pats:
-        for enc in ('utf-8', 'utf-16-le'):
-            needles.append((p, p.lower().encode(enc)))
+    needles = _needles(pats)
     found = []
 
     def look(name, data):
         low = allow_strip(data.lower())
-        for p, n in needles:
-            if n in low:
-                found.append((p, name))
+        for p in _look_hits(needles, low):
+            found.append((p, name))
 
     if fp.endswith('.zip'):
         with zipfile.ZipFile(fp) as z:

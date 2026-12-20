@@ -17,7 +17,8 @@
 # 世代ごとのエンジン（一覧の variant）は，下の表で GPU を見分けて合う 1 つだけ入れる（起動の道具の sync env とも照らす）．
 # 手元に無い zip は，setup の隣（展開したフォルダーかその 1 つ上）→ 一覧の update_feed（URL）の順に探す．
 # 要る物: sh・awk・find・sha256sum（どれも標準），展開に unzip か python3（どちらか），落とすときだけ curl か wget．root は要らない．
-# 終了コード: 0＝済んだ（何もすることが無かったも含む），5＝一覧と合わない zip を断った，6＝失敗（前の版のまま），7＝動いているので入れ替えなかった，2＝引数の誤り．
+# 終了コード: 0＝済んだ（何もすることが無かったも含む），5＝一覧と合わない zip を断った，6＝失敗（前の版のまま），7＝動いているので入れ替えなかった，2＝引数の誤り，
+#   8＝一部だけ入れ替えた（update で GPU を調べられず，GPU 別のエンジンは前の版．ほかの部品は新しい．もう一度 update を流す．12/04）．
 # 試すときの入口: SYNC_ENV_OVERRIDE（GPU などの調べを差し替える JSON．起動の道具の sync_env.py と同じ形＋Linux の鍵 glibc・kfd・amdgpu・adapters[].device），
 #   SYNC_SETUP_UNZIP（unzip｜py｜bsdtar），SYNC_SETUP_DOWNLOADER（curl｜wget｜python｜none），SYNC_SETUP_AWK，SYNC_SETUP_SUDO・SYNC_SETUP_ETC_ROOT（--apply-nice の試し）．
 # shellcheck disable=SC3043,SC2059
@@ -87,7 +88,7 @@ tx() {
     why_repair) E='reinstalling, %s file(s) were broken'; J='壊れていた %s ファイルを入れ直す' ;;
     why_broken_upgrade) E='%s was broken, installing %s'; J='壊れていた %s を %s に' ;;
     why_newer_installed) E='the installed %s is newer'; J='入っている %s の方が新しい' ;;
-    why_rolled_back) E='%s was rolled back, so it is not installed (use --force)'; J='%s は戻した版なので入れない（--force で入れる）' ;;
+    why_rolled_back) E='%s -> %s (a part you had rolled back)'; J='%s → %s（前の版に戻していた部品を入れ直す）' ;;
     why_upgrade) E='%s -> %s'; J='%s → %s' ;;
     why_rebuild) E='rebuild of the same version %s'; J='同じ版 %s の作り直し' ;;
     why_same) E='up to date'; J='そろっている' ;;
@@ -123,6 +124,9 @@ tx() {
     running_item) E='     pid %s  %s'; J='     番号 %s  %s' ;;
     running_hint) E='   Close the app with "Close all", or run: %s down --all. Then run this again.'; J='   アプリを「全て閉じる」で閉じるか、%s down --all を流してから、もう一度流してください。' ;;
     engine_none) E='engine (no engine fits the GPU of this PC; see "not supported" below)'; J='エンジン（この PC の GPU に合う物がありません。下の「対応外」を見てください）' ;;
+    engine_none_up) E='engine (no engine fits the GPU of this PC)'; J='エンジン（この PC の GPU に合う物がありません）' ;;
+    engine_no_part) E='engine (the list of versions has no part for %s)'; J='エンジン（版の一覧に %s 用の部品がありません）' ;;
+    engine_unchecked) E='engine (the GPU of this PC could not be checked, so the GPU engine was not replaced; the other parts are new. Run the update again)'; J='エンジン（この PC の GPU を調べられず、GPU 別のエンジンを入れ替えられませんでした。ほかの部品は新しくなりました。もう一度 update を流してください）' ;;
     stubs_made) E='commands %s'; J='入口 %s' ;;
     sc_made) E='%s shortcut(s): %s'; J='アイコン %s 個: %s' ;;
     sc_missing) E='shortcut "%s" (its target %s is not there yet)'; J='アイコン「%s」（行き先 %s がまだありません）' ;;
@@ -177,7 +181,7 @@ tx() {
     nice_failed) E='could not write the CPU priority permission (%s)'; J='CPU の優先度の許可を書けませんでした（%s）' ;;
     rb_nothing) E='Nothing to roll back (the last update replaced nothing).'; J='戻せる物がありません（直前の update で入れ替えた部品がありません）。' ;;
     rb_fail) E='%s: the previous version is missing or broken (%s)'; J='%s: 前の版が残っていないか、壊れています（%s）' ;;
-    rb_done) E='%s %s -> %s (%s s). The next update will not install %s again; use update --force for that.'; J='%s %s → %s（%s 秒）。%s は次の update でも入れません。入れるときは update --force。' ;;
+    rb_done) E='%s %s -> %s (%s s). Update notices will not offer %s again; run an update to install it again.'; J='%s %s → %s（%s 秒）。%s は更新の知らせに出しません。入れ直すときは更新を流してください。' ;;
     up_not_installed) E='Sync-Strata is not installed (%s). Run setup.sh first.'; J='Sync-Strata が入っていません（%s）。先に setup.sh を流してください。' ;;
     up_no_feed) E='No update place is set. Put a folder or URL in update_feed of settings.json, or run: update.sh --source <place>'; J='更新の置き場が決まっていません。settings.json の update_feed にフォルダーか URL を書くか、update.sh --source <置き場> で流してください。' ;;
     un_no_state) E='The record of Sync-Strata (state/state.json) was not found, so nothing was removed: %s'; J='Sync-Strata の記録（state/state.json）がないので、消しません: %s' ;;
@@ -409,13 +413,13 @@ AWK_STATE_IN='
 BEGIN { US = "\037" }
 { n = split($1, k, "\034"); ty = $2; v = $3 }
 k[1] == "product" { prod = v }
-n == 1 && (k[1] == "release" || k[1] == "feed" || k[1] == "sync_home") { out = out k[1] US v "\n" }
+n == 1 && (k[1] == "release" || k[1] == "feed" || k[1] == "sync_home" || k[1] == "rolled_back") { out = out k[1] US v "\n" }
 n == 3 && k[1] == "components" { if (!(k[2] in cid)) { cid[k[2]] = 1; cord[++nc] = k[2] } c[k[2], k[3]] = v }
 n == 3 && k[1] == "prev" { if (!(k[2] in pid)) { pid[k[2]] = 1; pord[++np] = k[2] } p[k[2], k[3]] = v }
 n == 2 && k[1] == "skip" { out = out "skip" US k[2] US v "\n" }
 n == 2 && k[1] == "shortcuts" && ty == "s" { out = out "short" US v "\n" }
 k[1] == "last_update" {
-  if (n == 2 && (k[2] == "at" || k[2] == "command")) lu[k[2]] = v
+  if (n == 2 && (k[2] == "at" || k[2] == "command" || k[2] == "release" || k[2] == "incomplete" || k[2] == "release_from")) lu[k[2]] = v
   else if (n == 3 && k[2] == "ids") luids[++nl] = v
   else if (n == 3 && (k[2] == "from" || k[2] == "to")) lu[k[2], k[3]] = v
 }
@@ -424,7 +428,7 @@ END {
   printf "%s", out
   for (j = 1; j <= nc; j++) { id = cord[j]; print "comp" US id US c[id, "version"] US c[id, "files_sha256"] US c[id, "sha256"] US c[id, "at"] }
   for (j = 1; j <= np; j++) { id = pord[j]; print "prev" US id US p[id, "version"] US p[id, "files_sha256"] }
-  if (nl > 0) { print "lu" US lu["at"] US lu["command"]; for (j = 1; j <= nl; j++) print "luid" US luids[j] US lu["from", luids[j]] US lu["to", luids[j]] }
+  if (nl > 0) { print "lu" US lu["at"] US lu["command"] US lu["release"] US lu["incomplete"] US lu["release_from"]; for (j = 1; j <= nl; j++) print "luid" US luids[j] US lu["from", luids[j]] US lu["to", luids[j]] }
 }
 '
 AWK_ESC='
@@ -442,11 +446,12 @@ BEGIN { FS = "\037" }
 $1 == "release" { rel = $2 }
 $1 == "feed" { feed = $2 }
 $1 == "sync_home" { sh = $2; hassh = 1 }
+$1 == "rolled_back" { rb = $2; hasrb = 1 }
 $1 == "comp" { nc++; c[nc] = qq($2) ": {\"version\": " qq($3) ", \"files_sha256\": " qq($4) ", \"sha256\": " qq($5) ", \"at\": " qq($6) "}" }
 $1 == "prev" { np++; p[np] = qq($2) ": {\"version\": " qq($3) ", \"files_sha256\": " qq($4) "}" }
 $1 == "skip" { ns++; sk[ns] = qq($2) ": " qq($3) }
 $1 == "short" { nh++; h[nh] = qq($2) }
-$1 == "lu" { luat = $2; lucmd = $3; haslu = 1 }
+$1 == "lu" { luat = $2; lucmd = $3; lurel = $4; luinc = $5; lufrom = $6; haslu = 1 }
 $1 == "luid" { nl++; li[nl] = qq($2); lf[nl] = qq($2) ": " qq($3); lt[nl] = qq($2) ": " qq($4) }
 END {
   print "{"
@@ -455,11 +460,12 @@ END {
   print " \"release\": " qq(rel) ","
   print " \"components\": {" (nc ? "\n  " join(c, nc, ",\n  ") "\n " : "") "},"
   print " \"prev\": {" (np ? "\n  " join(p, np, ",\n  ") "\n " : "") "},"
-  if (haslu && nl) print " \"last_update\": {\"at\": " qq(luat) ", \"ids\": [" join(li, nl, ", ") "], \"from\": {" join(lf, nl, ", ") "}, \"to\": {" join(lt, nl, ", ") "}, \"command\": " qq(lucmd) "},"
+  if (haslu && nl) print " \"last_update\": {\"at\": " qq(luat) ", \"ids\": [" join(li, nl, ", ") "], \"from\": {" join(lf, nl, ", ") "}, \"to\": {" join(lt, nl, ", ") "}, \"command\": " qq(lucmd) ", \"release\": " qq(lurel) ", \"incomplete\": " (luinc == "true" ? "true" : "false") ", \"release_from\": " qq(lufrom) "},"
   else print " \"last_update\": null,"
   print " \"skip\": {" join(sk, ns, ", ") "},"
   print " \"shortcuts\": [" join(h, nh, ", ") "],"
   if (hassh) print " \"sync_home\": " qq(sh) ","
+  if (hasrb) print " \"rolled_back\": " qq(rb) ","
   print " \"feed\": " qq(feed)
   print "}"
 }
@@ -704,8 +710,11 @@ plan_for() { # id 版 files_sha256（TC_* を見て PL_ACT PL_WHY）
   c=$(cmp_version "$TC_VERSION" "$2")
   if [ "$c" -gt 0 ]; then PL_ACT=skip; PL_WHY=$(t why_newer_installed "$TC_VERSION"); return; fi
   if [ "$c" -lt 0 ]; then
+    # 12/13 0.2.1 #17（本人の決め 案 A）: rollback で戻した版（state の skip）も入れる．setup・update は利用者が流す物なので，戻した後に
+    # 上げ直すと全部が新しい版になる（前は skip と同じ版を飛ばし，版の名前が上がった部品だけが古いまま残った．GitHub #7）．
+    # skip を見るのは更新の知らせ（update_core の --check）だけ．--force は前の版の更新の道具が渡すので受けるが，もう要らない
     sk=$(st_get skip "$1")
-    if [ "$sk" = "$2" ] && [ "$FORCE" != 1 ]; then PL_ACT=skip; PL_WHY=$(t why_rolled_back "$2"); return; fi
+    if [ "$sk" = "$2" ]; then PL_ACT=install; PL_WHY=$(t why_rolled_back "$TC_VERSION" "$2"); return; fi
     PL_ACT=install; PL_WHY=$(t why_upgrade "$TC_VERSION" "$2"); return
   fi
   if [ "$TC_FSHA" != "$3" ]; then PL_ACT=install; PL_WHY=$(t why_rebuild "$2"); return; fi
@@ -728,6 +737,8 @@ get_archive() {
   else
     case "/$C_ARCH/" in */../*) FAIL=$(t err_zip_outside "$C_ARCH"); REFUSED=1; return 1 ;; esac
     p=$FEED_BASE/$C_ARCH
+    # 0.2.1 #9（12/13 エンジン 3）: 公開のリリースと同じ平らな並び（components/ の段が無い）は，一覧の隣に名前だけで置いた zip
+    if [ ! -f "$p" ] && [ -f "$FEED_BASE/$name" ]; then p=$FEED_BASE/$name; fi
     if [ ! -f "$p" ]; then
       # 手で落とした zip を setup の隣（展開したフォルダーか，その 1 つ上）に置けば，それを使う
       for dd in "$DIST_ROOT" "$(dirname "$DIST_ROOT")"; do
@@ -756,6 +767,16 @@ get_archive() {
   ZIP=$p
 }
 # 確かめてから入れる: 作業場に展開 → 一覧の版・files_sha256 と全ファイルの大きさ → 実行の印 → 前の版を .prev へ（同じ版の修理なら捨てる）→ 名前を変えて入れる
+# 12/01: ほかの処理が一瞬つかんでいる時のために，10 回まで 1 秒おきにやり直す．行き先が在るときは動かさない（中に入ってしまうため）
+mv_dir() { # 元 先
+  local n=0
+  while :; do
+    [ -e "$2" ] && return 1
+    mv "$1" "$2" 2>/dev/null && return 0
+    n=$((n + 1)); [ "$n" -ge 10 ] && return 1
+    sleep 1
+  done
+}
 install_component() { # id 版 files_sha256 zip 前を残す(0|1)
   local cid="$1" stage="$STAGE/$1" dest="$BIN/$1" bad l
   rm -rf "$stage"; mkdir -p "$stage" || { FAIL=$(t err_move "$stage"); return 1; }
@@ -774,15 +795,38 @@ install_component() { # id 版 files_sha256 zip 前を残す(0|1)
   if [ -e "$dest" ]; then
     if [ "$5" = 1 ]; then
       mkdir -p "$PREV"; rm -rf "${PREV:?}/$cid"
-      mv "$dest" "$PREV/$cid" || { rm -rf "$stage"; FAIL=$(t err_move "$dest"); return 1; }
+      mv_dir "$dest" "$PREV/$cid" || { rm -rf "$stage"; FAIL=$(t err_move "$dest"); return 1; }
       [ -f "$STATE_DIR/$cid.scan.tsv" ] && mv -f "$STATE_DIR/$cid.scan.tsv" "$STATE_DIR/prev-$cid.scan.tsv"
     else
       rm -rf "$dest"
       [ -e "$dest" ] && { rm -rf "$stage"; FAIL=$(t err_move "$dest"); return 1; }
     fi
   fi
-  mv "$stage" "$dest" || { FAIL=$(t err_move "$dest"); return 1; }
+  if ! mv_dir "$stage" "$dest"; then
+    # 12/01: 新しい物を置けなかったら，.prev に移した前の版を元の場所に戻す（前は戻さず，部品が無くなった）
+    FAIL=$(t err_move "$dest")
+    if [ "$5" = 1 ] && [ ! -e "$dest" ] && [ -e "$PREV/$cid" ]; then
+      if mv_dir "$PREV/$cid" "$dest"; then
+        [ -f "$STATE_DIR/prev-$cid.scan.tsv" ] && mv -f "$STATE_DIR/prev-$cid.scan.tsv" "$STATE_DIR/$cid.scan.tsv"
+      else
+        FAIL="$FAIL [$PREV/$cid]"
+      fi
+    fi
+    rm -rf "$stage"
+    return 1
+  fi
   write_scan "$dest" "$STATE_DIR/$cid.scan.tsv"
+}
+
+# 今の版と .prev の前の版を入れ替える（rollback）．途中で動かせなかったら今の版を元に戻して 1 を返す
+swap_component() { # id
+  if [ -e "$BIN/$1" ]; then mv_dir "$BIN/$1" "$STAGE/swap-$1" || return 1; fi
+  if ! mv_dir "$PREV/$1" "$BIN/$1"; then
+    [ -e "$STAGE/swap-$1" ] && [ ! -e "$BIN/$1" ] && mv_dir "$STAGE/swap-$1" "$BIN/$1"
+    return 1
+  fi
+  [ -e "$STAGE/swap-$1" ] && mv_dir "$STAGE/swap-$1" "$PREV/$1"
+  return 0
 }
 
 # 入れた先の app/ の下の実行ファイルで動いているプロセス（エンジン・dsh・中継・アプリの枠・同梱の Python）
@@ -811,6 +855,23 @@ comp_rec() { printf '%s\n' "$1$US$2$US$3$US$4$US$5$US$6$US$7$US$8$US$9" >> "$COM
 
 # ============================================================================ 部品をそろえる（setup と update が共有する）
 # 1 回目は variant の無い部品（起動の道具・Python を含む）．2 回目は GPU に合う variant（engine-<種類>）だけ．
+# 12/04 エンジン 3（検閲解除の直し 3．管理の GO 17:31．installer.ps1 の Resolve-EngineVariant と同じ）: update の 2 回目（GPU 別のエンジン）．
+# 0.1.0〜0.1.4 の update は，GPU が分からないと何も言わずに飛ばし，前の版の strata が新しい serve の隣に残りえた．
+#   GPU を調べられなかった（G_KIND unknown．起動の道具の sync env も答えなかった）: 失敗．終了コード 8（一部だけ入れ替えた: variant の無い
+#     部品は 1 回目で入れ替え済み．版の名前を新しくしないので，次の update でもう一度入れる．前の失敗の番号は残す）
+#   この PC の GPU に合う物が無い: 飛ばした．版の一覧にその種類の部品が無い: 飛ばした
+engine_variant_pass() {
+  if [ -n "$ENGINE" ]; then
+    if LC_ALL=C $AWK -F "$US" -v e="$ENGINE" '$10 == e { f = 1 } END { exit !f }' "$COMPS"; then sync_components variant
+    else add skipped "$(t engine_no_part "$ENGINE")"; fi
+  elif [ "${G_KIND:-unknown}" = unknown ]; then
+    add failed "$(t engine_unchecked)"
+    [ "$EXIT" = 0 ] && EXIT=8
+  else
+    add skipped "$(t engine_none_up)"
+  fi
+  return 0
+}
 sync_components() { # base|variant
   local pass="$1" plan="$TMPD/plan.$1" todo=0 t0 chk chk2 keep tag at
   local idx cid ver fsha arch size sha nfiles ibytes variant cname act why hst hver hfsha hh
@@ -834,6 +895,10 @@ sync_components() { # base|variant
   fi
   while IFS=$US read -r idx cid ver fsha arch size sha nfiles ibytes variant cname act why hst hver hfsha hh chk <&3; do
     if [ "$act" = skip ]; then
+      # 12/01: 記録が書かれる前に止まった回の後（ディスクは新しいのに記録は古い）は，ここで記録をディスクに合わせる
+      if [ "$hfsha" = "$fsha" ] && [ "$(LC_ALL=C $AWK -F "$US" -v id="$cid" '$1 == "comp" && $2 == id { print $4; exit }' "$ST")" != "$fsha" ]; then
+        st_put comp "$cid" "$ver$US$fsha$US$sha$US$(date +%Y-%m-%dT%H:%M:%S)"
+      fi
       add skipped "$(t line_skip "$cid" "$ver" "$why" "$chk")"
       comp_rec "$cid" skip "$hver" "$ver" "$chk" "$hh" "$nfiles" "$ibytes" 0
       continue
@@ -850,6 +915,7 @@ sync_components() { # base|variant
       fi
       at=$(date +%Y-%m-%dT%H:%M:%S)
       st_put comp "$cid" "$ver$US$fsha$US$sha$US$at"
+      if [ "$(st_get skip "$cid")" = "$ver" ]; then st_del skip "$cid"; fi     # 12/13 #17: 入れ直した版は，もう戻した版ではない
       [ "$cid" = python ] && use_bundled_python
       tag=installed; [ "$act" = repair ] && tag=repaired
       chk2=$(elapsed "$t0")
@@ -861,15 +927,24 @@ sync_components() { # base|variant
       comp_rec "$cid" failed "$hver" "$ver" "$chk" "$hh" "$nfiles" "$ibytes" "$(elapsed "$t0")"
     fi
   done 3< "$plan"
-  [ -n "$REL" ] && st_set1 release "$REL"
   rm -rf "$STAGE"
 }
 # このコマンドで版を入れ替えた部品を last_update に（1 回目と 2 回目の両方．rollback が戻す物）
 commit_last_update() {
-  [ -s "$LUACC" ] || return 0
+  # 12/01: 途中で失敗した update の続き（同じ版）は，前の記録に足す（前は 2 回目の分だけになり，rollback が 1 回目の部品を戻さなかった）
+  local inc=false rel= old=0 from
+  from=$(st_get1 release)     # 12/13 #17: 入れ替える前の版の名前（rollback が全部戻せた時に release をこれに戻す）
+  if [ "$CMD" = update ]; then rel=${REL-}; [ "$EXIT" = 0 ] || inc=true; fi
+  if [ "$CMD" = update ] && LC_ALL=C $AWK -F "$US" -v r="$rel" '$1 == "lu" && $4 == r && $5 == "true" { f = 1 } END { exit !f }' "$ST"; then
+    old=1
+    LC_ALL=C $AWK -F "$US" -v US="$US" '$1 == "luid" { print $2 US $3 US $4 }' "$ST" > "$LUACC.old"
+  else
+    : > "$LUACC.old"
+  fi
+  [ -s "$LUACC" ] || [ "$old" = 1 ] || return 0
   st_del lu; st_del luid
-  printf '%s\n' "lu$US$(date +%Y-%m-%dT%H:%M:%S)$US$CMD" >> "$ST"
-  LC_ALL=C $AWK -F "$US" -v US="$US" '!s[$1]++ { print "luid" US $0 }' "$LUACC" >> "$ST"
+  printf '%s\n' "lu$US$(date +%Y-%m-%dT%H:%M:%S)$US$CMD$US$rel$US$inc$US$from" >> "$ST"
+  LC_ALL=C $AWK -F "$US" -v US="$US" '!s[$1]++ { print "luid" US $0 }' "$LUACC.old" "$LUACC" >> "$ST"
 }
 
 # ============================================================================ 対応環境の調べ（GPU とエンジンの選び方・依存）
@@ -1413,6 +1488,7 @@ case $CMD in
       env_report
       nice_hint
     fi
+    [ "$EXIT" = 0 ] && [ -n "$REL" ] && { st_set1 release "$REL"; st_del rolled_back; }     # 12/01: 途中で失敗した回は，版の名前を新しくしない．12/13 #17: 「戻した版」の印も消す
     st_set1 sync_home "$SYNC_HOME"
     st_save
     ;;
@@ -1436,10 +1512,11 @@ case $CMD in
     sync_components base
     if [ "$EXIT" != 7 ]; then
       launcher_check
-      [ -n "$ENGINE" ] && sync_components variant
+      engine_variant_pass       # 12/04: 前は [ -n "$ENGINE" ] && sync_components variant（入れない時は何も言わなかった）
       set_stubs
     fi
     commit_last_update
+    [ "$EXIT" = 0 ] && [ -n "$REL" ] && { st_set1 release "$REL"; st_del rolled_back; }     # 12/01: 途中で失敗した回は，版の名前を新しくしない．12/13 #17: 「戻した版」の印も消す
     st_save
     ;;
   rollback)
@@ -1447,7 +1524,7 @@ case $CMD in
     lock
     if ! grep -q "^luid$US" "$ST"; then say "$(t rb_nothing)"
     elif assert_not_running; then
-      LC_ALL=C $AWK -F "$US" '$1 == "luid" { print $2 }' "$ST" > "$TMPD/rb.txt"
+      LC_ALL=C $AWK -F "$US" '$1 == "luid" { print $2 }' "$ST" > "$TMPD/rb.txt"; : > "$TMPD/rb.left"
       while IFS= read -r cid <&4; do
         t0=$(now)
         test_component "$PREV/$cid" "" full
@@ -1456,8 +1533,8 @@ case $CMD in
         test_component "$BIN/$cid" "$STATE_DIR/$cid.scan.tsv" scan
         n_ver=$TC_VERSION; n_fsha=$TC_FSHA
         mkdir -p "$STAGE"; rm -rf "$STAGE/swap-$cid"
-        if mv "$BIN/$cid" "$STAGE/swap-$cid" && mv "$PREV/$cid" "$BIN/$cid" && mv "$STAGE/swap-$cid" "$PREV/$cid"; then
-          write_scan "$BIN/$cid" "$STATE_DIR/$cid.scan.tsv"; write_scan "$PREV/$cid" "$STATE_DIR/prev-$cid.scan.tsv"
+        if swap_component "$cid"; then
+          write_scan "$BIN/$cid" "$STATE_DIR/$cid.scan.tsv"; [ -d "$PREV/$cid" ] && write_scan "$PREV/$cid" "$STATE_DIR/prev-$cid.scan.tsv"
           st_put skip "$cid" "$n_ver"
           st_put prev "$cid" "$n_ver$US$n_fsha"
           st_put comp "$cid" "$p_ver$US$p_fsha$US$US$(date +%Y-%m-%dT%H:%M:%S)"
@@ -1465,10 +1542,19 @@ case $CMD in
           comp_rec "$cid" rollback "$n_ver" "$p_ver" 0 0 0 0 "$s"
           add rolledback "$(t rb_done "$cid" "$n_ver" "$p_ver" "$s" "$n_ver")"
         else
-          add failed "$(t err_move "$cid")"; EXIT=6
+          add failed "$(t err_move "$cid")"; EXIT=6; printf '%s\n' "$cid" >> "$TMPD/rb.left"
         fi
       done 4< "$TMPD/rb.txt"
-      st_del lu; st_del luid
+      if [ -s "$TMPD/rb.left" ]; then      # 戻せなかった部品だけを記録に残す（もう一度 rollback できる）
+        LC_ALL=C $AWK -F "$US" -v OFS="$US" -v lf="$TMPD/rb.left" 'BEGIN { while ((getline l < lf) > 0) keep[l] = 1 }
+          $1 == "luid" && !($2 in keep) { next } $1 == "lu" { $5 = "false" } { print }' "$ST" > "$ST.tmp" && mv -f "$ST.tmp" "$ST"
+      else
+        # 12/13 #17（管理の判断 22:5x）: 全部戻せた時は版の名前も前の版に戻す（前は新しい版の名前のままで，表示が中身と違った）．
+        # 戻した版の名前は rolled_back に残し，更新の知らせ（update_core の --check）はその版を出さない．前の名前が記録に無ければ変えない
+        rbfrom=$(LC_ALL=C $AWK -F "$US" '$1 == "lu" { print $6; exit }' "$ST")
+        st_del lu; st_del luid
+        if [ -n "$rbfrom" ]; then rbcur=$(st_get1 release); [ -n "$rbcur" ] && st_set1 rolled_back "$rbcur"; st_set1 release "$rbfrom"; fi
+      fi
       rm -rf "$STAGE"
       st_save
     fi

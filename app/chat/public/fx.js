@@ -1,4 +1,4 @@
-// 11/16 本人の実機チェック「PC の画面のフレームレートが低すぎる（アニメーションも）」: 11/15 の PC の間引き（連続アニメーションを止め
+// 11/16 作者の実機チェック（PC の画面のフレームレートが低すぎる．アニメーションも）: 11/15 の PC の間引き（連続アニメーションを止め
 // 1 秒 4 段だけ進める）をやめ，PC も約 60fps でなめらかに回す．ただし GPU を使わせない作りにする:
 //  - 実測（この PC は 240Hz の画面）: CSS の連続アニメーションは画面の更新ごと（毎秒 240 回）に 1 コマずつ作らせ，
 //    小さなスピナー 1 つで GPU 3D が約 24% 動いた．1 コマあたり約 0.1%．ので，CSS のアニメーションは PC では使わない
@@ -8,7 +8,7 @@
 //    返事の文字（view-chat.js）も同じ 60fps なので，生成中は文字と飾りが同じコマに相乗りする（飾りの分は増えない）．
 //  - 画面に出ている飾りが無い間と，窓が裏にある（document.hidden）間は時計を止める．スマホ（指で触る機器）は今までどおり CSS のまま．
 // 裏にある間は，どの機器でも連続アニメーションを一時停止する（html.fx-hidden）．
-// 11/16 係 G2（本人の実機チェック「会話の一覧のくるくると，考え中の横のくるくるが回らない」）: 原因は，時計が回っている間は
+// 11/16 係 G2（作者の実機チェック：会話の一覧と考え中の横の回る印が回らない）: 原因は，時計が回っている間は
 //  飾りの一覧（list）を作り直さず，回り始めたあとに出た飾り（一覧の走っている会話のくるくる，考え中のくるくる）を拾わなかったこと
 //  （状態の札の点や文脈の輪が先に回っていると，あとから出たものは止まったまま）．時計の中でも WATCH_MS ごとに一覧を作り直す．
 // 11/16 係 G2: フレームレートの測りのための切り替え（PC だけ）．localStorage の syncFps（JSON {"text":60|120|240|0, "fx":60|30|120|240|0}）か，
@@ -35,6 +35,14 @@ const SyncFps = (() => {
   return { textMs: ms(o.text, 0), fxMs: ms(o.fx, 15), raw: o };
 })();
 
+// 12/02（本人の頼み 3）: 画面に出ているクルクル（状態の札の点・文脈の輪・考え中・読み込み中・書き込み中・関数・道具の行・サブエージェント・
+//  一覧の走っている会話）の回る位相をそろえる．毎コマの JS は増やさない:
+//  - PC（下の時計）: もともと 1 つの時計で同じ角度（ページの時刻 t から）．ただ，あとから出たクルクル（行が出た・隠していた行を出した）は
+//    一覧を作り直すまで最大 WATCH_MS 止まって見えた．出入りを MutationObserver で知り，そのコマを描く前に時計の角度を入れる．
+//    コマの区切りは時刻を FRAME_MS で切った枠（StageLive の数の更新と同じコマに乗る）．
+//  - スマホ（CSS のアニメーション）: クルクルごとに出た時から回り始めるので位相がずれた．出た時（変わった直後．animationstart でも）に
+//    1 度だけ startTime を 0（ページの時刻の起点）にする（Web Animations．角度はページの時刻から決まり，PC の時計と同じ）．
+//    窓が表に戻った時は全部をそろえ直す．
 (() => {
   const root = document.documentElement;
   const mq = window.matchMedia("(hover: hover) and (pointer: fine)");
@@ -44,6 +52,7 @@ const SyncFps = (() => {
   let raf = 0;
   let watch = 0;
   let list = [];
+  let dirty = false;      // 12/02: a decoration may have come in or out: look again on the next frame
 
   const kind = (e) => (e.classList.contains("spinner") ? "spin"
     : e.classList.contains("dot") ? "pulse" : "fade");
@@ -52,27 +61,34 @@ const SyncFps = (() => {
     return list.length > 0;
   };
 
-  let last = 0;
+  let slot = -1;
   let scanned = 0;
+  // the angles (and the dots' light) at the page's time t; false when none of them is on the page any more
+  function paint(t) {
+    let live = false;
+    for (const e of list) {
+      if (!e.isConnected) continue;
+      live = true;
+      const k = kind(e);
+      if (k === "spin") e.style.transform = `rotate(${((t % 900) / 900) * 360}deg)`;
+      else if (k === "pulse") e.style.opacity = String(0.65 + 0.35 * Math.cos((t / 1200) * 2 * Math.PI));
+      else e.style.opacity = String(0.775 + 0.225 * Math.cos((t / 1200) * 2 * Math.PI));
+    }
+    return live;
+  }
   function frame(t) {
     raf = 0;
     if (document.hidden || !mq.matches) return;
-    if (t - scanned >= WATCH_MS) {   // 回っている間も一覧を作り直す（あとから出た飾りを拾う．消えたものは外す）
+    const again = dirty || t - scanned >= WATCH_MS;
+    if (again) {   // 回っている間も一覧を作り直す（あとから出た飾りを拾う．消えたものは外す）
+      dirty = false;
       scanned = t;
       if (!shown()) return;
     }
-    if (t - last >= FRAME_MS) {
-      last = t;
-      let live = false;
-      for (const e of list) {
-        if (!e.isConnected) continue;
-        live = true;
-        const k = kind(e);
-        if (k === "spin") e.style.transform = `rotate(${((t % 900) / 900) * 360}deg)`;
-        else if (k === "pulse") e.style.opacity = String(0.65 + 0.35 * Math.cos((t / 1200) * 2 * Math.PI));
-        else e.style.opacity = String(0.775 + 0.225 * Math.cos((t / 1200) * 2 * Math.PI));
-      }
-      if (!live) return;   // みな消えた: 止める（次は watch が見つける）
+    const s = FRAME_MS > 0 ? Math.floor(t / FRAME_MS) : t;
+    if (s !== slot || again) {
+      slot = s;
+      if (!paint(t)) return;   // みな消えた: 止める（次は watch が見つける）
     }
     raf = requestAnimationFrame(frame);
   }
@@ -82,14 +98,55 @@ const SyncFps = (() => {
     if (shown()) raf = requestAnimationFrame(frame);
   }
 
+  // 12/02: the phone's CSS spinners start at the page's time origin (one angle for all, the same as the PC's clock)
+  const SYNC = new Set(["spin", "pulse"]);
+  const align = (a) => {
+    try { if (a && SYNC.has(a.animationName) && a.startTime !== 0) a.startTime = 0; } catch { /* an older browser */ }
+  };
+
+  // 12/02: a decoration that comes in (a new row) or shows again (a line un-hidden) is put in step at once - before the frame it first
+  // shows in is painted (the browser runs this right after the change).  Before, it showed one frame at its own angle: 0, or the angle
+  // it had when it was hidden (PC), or its own start (phone, until animationstart a frame later).  The letters of a reply and the numbers
+  // are text: they are not looked into.
+  const holds = (n) => n && n.nodeType === 1 && (n.matches(SEL) || !!n.querySelector(SEL));
+  const marks = (n) => (n.matches(SEL) ? [n] : []).concat([...n.querySelectorAll(SEL)]);
+  const mo = typeof MutationObserver !== "undefined" ? new MutationObserver((recs) => {
+    const hit = [];
+    for (const r of recs) {
+      if (r.type === "attributes") { if (holds(r.target)) hit.push(r.target); }
+      else for (const n of r.addedNodes) if (holds(n)) hit.push(n);
+    }
+    if (!hit.length || document.hidden) return;
+    if (mq.matches) {   // PC: the clock's angle now (the time of the frame being made), and the clock runs on
+      dirty = true;
+      if (shown()) paint(document.timeline && document.timeline.currentTime != null ? document.timeline.currentTime : performance.now());
+      if (!raf) tick();
+    } else {            // phone: the CSS animations of the new ones start on the page's time origin now
+      for (const n of hit) for (const e of marks(n)) if (e.getAnimations) for (const a of e.getAnimations()) align(a);
+    }
+  }) : null;
+  document.addEventListener("animationstart", (e) => {
+    if (!SYNC.has(e.animationName) || !e.target || !e.target.getAnimations) return;
+    for (const a of e.target.getAnimations()) if (a.animationName === e.animationName) align(a);
+  }, true);
+  const alignAll = () => { if (document.getAnimations) for (const a of document.getAnimations()) align(a); };
+
   function apply() {
     const low = mq.matches;
     root.classList.toggle("fx-low", low);
     if (watch) clearInterval(watch);
     watch = low ? setInterval(tick, WATCH_MS) : 0;
+    if (mo) {
+      mo.disconnect();
+      mo.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ["class"] });
+    }
+    if (!low) requestAnimationFrame(alignAll);
   }
 
-  const hidden = () => root.classList.toggle("fx-hidden", document.hidden);
+  const hidden = () => {
+    root.classList.toggle("fx-hidden", document.hidden);
+    if (!document.hidden && !mq.matches) requestAnimationFrame(alignAll);   // 12/02: back in front: all in step again
+  };
   document.addEventListener("visibilitychange", hidden);
   if (mq.addEventListener) mq.addEventListener("change", apply);
   else if (mq.addListener) mq.addListener(apply);
